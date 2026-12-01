@@ -2873,11 +2873,11 @@ const Settings = (() => {
 
     function edit(connection) {
       const c = connection || {name: '', host: '', port: 22, username: '', base_path: '', enabled: true, days: [0, 1, 2, 3, 4, 5, 6], start_time: '00:00', end_time: '24:00'};
-      const field = (id, label, value, extra = '') => `<label style="font-size:.8rem;display:block;margin-bottom:10px">${label}<input id="${id}" class="s-input" style="width:100%;margin-top:4px;box-sizing:border-box" value="${esc(value)}" ${extra}></label>`;
+      const field = (id, label, value, extra = '') => `<label style="font-size:.8rem;display:block;margin-bottom:10px">${label}<input id="${id}" name="${id}-${Date.now()}" class="s-input" style="width:100%;margin-top:4px;box-sizing:border-box" value="${esc(value)}" autocomplete="off" data-lpignore="true" data-1p-ignore="true" data-form-type="other" ${extra}></label>`;
       const ov = overlay(`<div style="font-weight:700;margin-bottom:14px">${connection ? t('ssh_access_settings') : t('ssh_out_add')}</div>
         ${field('soc-name', t('ssh_out_name'), c.name, 'maxlength="120"')}
         <div style="display:flex;gap:10px"><div style="flex:1">${field('soc-host', t('ssh_out_host'), c.host, 'placeholder="server.example.com"')}</div><div style="width:90px">${field('soc-port', t('ssh_out_port'), c.port, 'type="number" min="1" max="65535"')}</div></div>
-        ${field('soc-user', t('ssh_out_user'), c.username, 'autocomplete="off"')}
+        ${field('soc-user', t('ssh_out_user'), c.username)}
         ${field('soc-path', t('ssh_out_path'), c.base_path, 'placeholder="/home/user/files"')}<div style="font-size:.74rem;color:var(--text-dim);margin:-6px 0 10px">${t('ssh_out_path_hint')}</div>
         <label class="settings-row"><span>${t('ssh_access_enabled_label')}</span><input id="soc-enabled" type="checkbox" ${c.enabled ? 'checked' : ''}></label>
         <div style="font-size:.82rem;margin:12px 0 6px">${t('ssh_access_days')}</div><div style="display:flex;flex-wrap:wrap;gap:8px">${dayNames.map((name, i) => `<label style="font-size:.78rem"><input type="checkbox" class="soc-day" value="${i}" ${c.days.includes(i) ? 'checked' : ''}> ${name}</label>`).join('')}</div>
@@ -2890,10 +2890,12 @@ const Settings = (() => {
         const val = id => ov.querySelector('#' + id).value.trim();
         const err = ov.querySelector('#soc-error'); err.textContent = '';
         if (!val('soc-name') || !val('soc-host') || !val('soc-user')) { err.textContent = t('ssh_out_required'); return; }
-        const pass = await password(); if (pass === null) return;
+        // Read every field before asking for the password: a browser may fill its saved user name into the field above the password box.
         const payload = {name: val('soc-name'), host: val('soc-host'), port: Number(val('soc-port')) || 22, username: val('soc-user'), base_path: val('soc-path'),
           enabled: ov.querySelector('#soc-enabled').checked, days: [...ov.querySelectorAll('.soc-day:checked')].map(el => Number(el.value)),
-          start_time: ov.querySelector('#soc-start').value, end_time: ov.querySelector('#soc-end').value, password: pass};
+          start_time: ov.querySelector('#soc-start').value, end_time: ov.querySelector('#soc-end').value};
+        const pass = await password(); if (pass === null) return;
+        payload.password = pass;
         try {
           const saved = await request(connection ? `/api/ssh-connections/${connection.id}` : '/api/ssh-connections', {method: connection ? 'PUT' : 'POST', body: JSON.stringify(payload)});
           ov.remove(); await refresh();

@@ -108,6 +108,8 @@ An app can declare the features or services that it is able to charge for. In th
 - The administrator can change a price later without changing the app code.
 - Prices are always set here; an app does not add its own price or quota settings.
 
+AI integrations that use mvmAI apply the user's connection settings before charging. A connection can make text and image generation free independently. For a priced AI action, the shared dialog shows the amount and asks for confirmation. If the balance is too low, it shows the required amount and the current balance.
+
 Apps use the central credit service to charge or grant balances. Charges are atomic and idempotent, which prevents a retried request or two simultaneous requests from charging the same action twice. An app can also grant credits for a reward, correction, refund, or other workflow chosen by the installation administrator.
 
 ## Browser extensions

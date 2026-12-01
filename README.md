@@ -78,6 +78,8 @@ Simkl support starts with Core 1.22.0. Its client ID is administrator managed an
 
 Apps registered with `requires_apphub: true` show the signed-in profile in desktop window title bars. Its menu opens the account, the app’s settings when present, or logout.
 
+Core 1.32.1 provides a shared AI credit confirmation dialog in desktop and public apps. Integrations using mvmAI show the effective price for the active Apps Hub profile before running a paid action.
+
 ---
 
 ## Who it's for
@@ -244,7 +246,7 @@ const r = await mvmOS.filePicker.open({
 ```
 
 It first asks where the files are (this device, the mvmOS server as the signed-in
-Linux user, or a folder shared from another mvmOS) and offers only the sources the
+Linux user, or a shared folder, which can be shared from another mvmOS or be an outgoing SSH connection) and offers only the sources the
 app allows and the person can reach. A start folder that no longer exists opens the
 root instead. A file from a shared folder is not copied: `sharedFileUrl` signs a
 short link and the bytes flow from the sharing server.

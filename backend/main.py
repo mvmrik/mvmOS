@@ -315,6 +315,17 @@ def _public_pwa_snippet(app_id: str) -> str:
 _IS_PUBLIC_SERVER = os.environ.get("MVMOS_PUBLIC") == "1"
 
 @app.middleware("http")
+async def ai_credit_confirmation(request: Request, call_next):
+    from .apphub import ai_credit_confirmation as confirmation
+    amount = request.headers.get("X-AI-Credits", "")
+    token = confirmation.set(int(amount) if amount.isascii() and amount.isdecimal() and len(amount) <= 12 else None)
+    try:
+        return await call_next(request)
+    finally:
+        confirmation.reset(token)
+
+
+@app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     host = request.headers.get("host", "").split(":")[0].lower()
     with get_conn() as conn:
@@ -579,7 +590,7 @@ async def layout_inject_middleware(request: Request, call_next):
     has_layout = "/pub/apphub/layout.js" in html
     # The page's own scripts get window.asset too, before anything of theirs runs,
     # so a file they load themselves is versioned like the ones named in the HTML.
-    boot = f'<script>window.__assets={assets_manifest()}</script><script src="{asset("/asset.js")}"></script>'
+    boot = f'<script>window.__assets={assets_manifest()}</script><script src="{asset("/asset.js")}"></script><script src="{asset("/ai-credits.js")}"></script>'
     html, n = re.subn(r"<head\b[^>]*>", lambda h: h.group(0) + boot, html, count=1)
     if not n:
         html = boot + html
@@ -617,7 +628,7 @@ def _versioned_html():
     # Every local file the page names goes through asset(), the same function
     # the browser has as window.asset, so a changed file always has a new URL.
     html = re.sub(r'\b(src|href)="(/[^"]*)"', lambda m: f'{m.group(1)}="{asset(m.group(2))}"', html)
-    boot = f'<script>window.__assets={assets_manifest()}</script><script src="{asset("/asset.js")}"></script>'
+    boot = f'<script>window.__assets={assets_manifest()}</script><script src="{asset("/asset.js")}"></script><script src="{asset("/ai-credits.js")}"></script>'
     html = html.replace("<head>", "<head>" + boot, 1)
 
     # Inject mvmOS version as meta tag

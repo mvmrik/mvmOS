@@ -32,7 +32,7 @@
     where_files: 'Where are the files?', where_folder: 'Where is the folder?', where_directory: 'Where should it go?',
     src_device: 'This device', src_device_hint: 'Files on this computer, phone or tablet',
     src_server: 'mvmOS server', src_server_hint: 'Files stored on this server',
-    src_shared: 'Shared folder', src_shared_hint: 'A folder shared from another mvmOS server',
+    src_shared: 'Shared folder', src_shared_hint: 'A folder from another mvmOS server or an SSH connection',
     back: 'Back', close: 'Close', cancel: 'Cancel', select: 'Select', use_folder: 'Use this folder', use_here: 'Use this location',
     pick_file: 'Choose a file…', pick_files: 'Choose files…', pick_folder: 'Choose a folder…',
     drop_file: 'or drop a file here', drop_files: 'or drop files here', drop_folder: 'or drop a folder here',

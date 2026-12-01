@@ -17,7 +17,7 @@ window._i18n = {
   "fpick_src_server": "mvmOSサーバー",
   "fpick_src_server_hint": "このサーバーに保存されているファイル",
   "fpick_src_shared": "共有フォルダ",
-  "fpick_src_shared_hint": "別のmvmOSサーバーから共有されたフォルダ",
+  "fpick_src_shared_hint": "別のmvmOSサーバーまたはSSH接続のフォルダ",
   "fpick_back": "戻る",
   "fpick_close": "閉じる",
   "fpick_cancel": "キャンセル",

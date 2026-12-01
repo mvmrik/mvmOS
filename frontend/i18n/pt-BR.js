@@ -17,7 +17,7 @@ window._i18n = {
   "fpick_src_server": "Servidor mvmOS",
   "fpick_src_server_hint": "Arquivos guardados neste servidor",
   "fpick_src_shared": "Pasta compartilhada",
-  "fpick_src_shared_hint": "Uma pasta compartilhada de outro servidor mvmOS",
+  "fpick_src_shared_hint": "Uma pasta de outro servidor mvmOS ou de uma conexão SSH",
   "fpick_back": "Voltar",
   "fpick_close": "Fechar",
   "fpick_cancel": "Cancelar",

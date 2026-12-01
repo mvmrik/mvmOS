@@ -17,7 +17,7 @@ window._i18n = {
   "fpick_src_server": "mvmOS server",
   "fpick_src_server_hint": "Files stored on this server",
   "fpick_src_shared": "Shared folder",
-  "fpick_src_shared_hint": "A folder shared from another mvmOS server",
+  "fpick_src_shared_hint": "A folder from another mvmOS server or an SSH connection",
   "fpick_back": "Back",
   "fpick_close": "Close",
   "fpick_cancel": "Cancel",

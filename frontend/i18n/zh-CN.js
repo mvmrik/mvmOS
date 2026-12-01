@@ -17,7 +17,7 @@ window._i18n = {
   "fpick_src_server": "mvmOS 服务器",
   "fpick_src_server_hint": "存放在此服务器上的文件",
   "fpick_src_shared": "共享文件夹",
-  "fpick_src_shared_hint": "从另一台 mvmOS 服务器共享的文件夹",
+  "fpick_src_shared_hint": "来自另一台 mvmOS 服务器或 SSH 连接的文件夹",
   "fpick_back": "返回",
   "fpick_close": "关闭",
   "fpick_cancel": "取消",

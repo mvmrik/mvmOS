@@ -42,6 +42,8 @@ another app's app_api.py directly — so this stays the single enforceable trust
 boundary even after apps are sandboxed into separate processes down the line.
 """
 
+from contextvars import ContextVar
+
 import asyncio, contextlib, hashlib, inspect, json, os, secrets, sqlite3, sys, uuid
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -881,6 +883,10 @@ def credit_service_catalog() -> list:
                 "name": str(feature.get("name") or feature_id.replace("_", " ").title()),
                 "description": str(feature.get("description") or ""), "unit": str(feature.get("unit") or "use")})
     return sorted(items, key=lambda item: (item["app_name"].lower(), item["name"].lower()))
+
+
+# The amount explicitly accepted by the user for this HTTP request.
+ai_credit_confirmation = ContextVar("ai_credit_confirmation", default=None)
 
 
 def get_credit_feature_price(app_id: str, feature_id: str) -> int:
