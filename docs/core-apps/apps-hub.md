@@ -119,6 +119,9 @@ Some installed apps can provide a companion browser extension. mvmOS generates t
 Apps Hub has its own extension, mvmOS Apps, offered from the extension button in the Apps Hub window. Its popup shows the Apps Hub public page of your server, with the usual header, so you can move from one public app to another inside the popup, and it reopens on the page you were on last time; the home button returns to Apps Hub. A public app shown in it can learn which site the current browser tab is on and, when you ask it to, read that page as you see it. It can also ask to read up to twenty other pages of the same site, one after another in that tab, as you see them when signed in there. Before that, the popup lists the pages and asks you, and you can allow it once or for that app on that site from then on. Public apps in the popup can use the shared date and time control like anywhere else. Outside the extension, public pages behave as before.
 
 Extensions request only the permissions declared by the app. Review the app’s extension description, browser permissions, host permissions, and supported browser versions before installing it.
+For apps with both Chrome and Firefox builds, the window footer opens a download dialog where you can choose either browser.
+
+An extension can also provide its own popup controls inside the browser. This lets a companion extension pair with a desktop app and show permission or approval controls independently of the app’s public page.
 
 ## Operating Apps Hub safely
 

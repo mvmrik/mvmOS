@@ -1,6 +1,6 @@
 const Extensions = (() => {
-  function browser() {
-    const firefox = /Firefox\//i.test(navigator.userAgent);
+  function browser(id) {
+    const firefox = id ? id === 'firefox' : /Firefox\//i.test(navigator.userAgent);
     return firefox
       ? { id: 'firefox', name: 'Firefox', icon: '🦊' }
       : { id: 'chrome', name: 'Chrome / Chromium', icon: '🌐' };
@@ -16,9 +16,10 @@ const Extensions = (() => {
       : t('ext_instructions_chrome');
   }
 
-  function open(appId, appName, appIcon, metadata) {
+  function open(appId, appName, appIcon, metadata, target) {
     document.querySelector('.ext-overlay')?.remove();
-    const current = browser();
+    const current = browser(target);
+    const targets = metadata?.targets || [];
     const supported = metadata?.targets?.includes(current.id);
     const storeUrl = metadata?.distribution?.[`${current.id}_store_url`] || '';
     const overlay = document.createElement('div');
@@ -30,7 +31,14 @@ const Extensions = (() => {
           <span class="ext-app-icon">${appIcon || '🧩'}</span>
           <div>
             <h2>${t('ext_title', { app: appName })}</h2>
-            <div class="ext-browser">${current.icon} ${current.name}</div>
+            ${targets.length > 1
+              ? `<select class="ext-browser-select" aria-label="${t('win_browser_extension')}">
+                  ${targets.map(id => {
+                    const item = browser(id);
+                    return `<option value="${item.id}" ${item.id === current.id ? 'selected' : ''}>${item.icon} ${item.name}</option>`;
+                  }).join('')}
+                </select>`
+              : `<div class="ext-browser">${current.icon} ${current.name}</div>`}
           </div>
         </div>
         <div class="ext-server">
@@ -53,6 +61,11 @@ const Extensions = (() => {
     overlay.addEventListener('click', event => {
       if (event.target === overlay) closeDialog(overlay);
     });
+    const selector = overlay.querySelector('.ext-browser-select');
+    if (selector) selector.onchange = () => {
+      open(appId, appName, appIcon, metadata, selector.value);
+      document.querySelector('.ext-browser-select')?.focus();
+    };
 
     const download = overlay.querySelector('.ext-download');
     if (download) {

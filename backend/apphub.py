@@ -573,6 +573,25 @@ def get_pub_session(token: Optional[str]) -> Optional[dict]:
     return dict(row) if row else None
 
 
+def pub_session_reference(token: str) -> str | None:
+    """Reference an Apps Hub login without storing its bearer credential in an app."""
+    with _db() as conn:
+        row = conn.execute("SELECT rowid FROM pub_tokens WHERE token=?", (token,)).fetchone()
+    return f"{row[0]}:{hashlib.sha256(token.encode()).hexdigest()}" if row else None
+
+
+def pub_session_reference_active(user_id: str, reference: str) -> bool:
+    ident, _, digest = reference.partition(":")
+    if not ident.isdecimal() or len(digest) != 64:
+        return False
+    with _db() as conn:
+        row = conn.execute(
+            "SELECT token FROM pub_tokens WHERE rowid=? AND user_id=? AND expires_at>?",
+            (ident, user_id, datetime.now(timezone.utc).isoformat()),
+        ).fetchone()
+    return bool(row and secrets.compare_digest(hashlib.sha256(row[0].encode()).hexdigest(), digest))
+
+
 def resolve_service_key(user_id: str, service: str, app_id: str) -> dict:
     """The outside-service key (e.g. "google_maps") this profile may use in this app."""
     from .apikeys import resolve_service_key as _resolve

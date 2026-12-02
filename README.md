@@ -67,7 +67,9 @@ Core 1.30.0 lets the public Apps Hub page keep several profiles signed in at onc
 **Share it outside the server.** Many apps can publish a public page: a booking form, a
 shared shopping list, a quote for a client. Visitors get their own lightweight account
 through Apps Hub and never touch your Linux users or your desktop. The mvmOS Apps browser
-extension for Chrome and Firefox brings those public apps into the browser toolbar. The
+extension for Chrome and Firefox brings those public apps into the browser toolbar.
+Companion extensions can add their own popup controls, and apps that offer both builds
+let you choose Chrome or Firefox in the extension download dialog. The
 public header lets visitors switch directly between their apps, and a closed Community feed lets profiles of the same server share posts, photos and what they did in an app with everyone, their favourites or chosen people.
 
 Public apps can opt into access checks per Apps Hub profile with `public_profile_access: true` and their own private `_can_access_public(user_id)` hook in `app_api.py`. Core filters discovery; ownership, sharing roles and route authorization remain in the app. See [Apps Hub documentation](docs/core-apps/apps-hub.md#profile-specific-app-visibility) and the Store developer guide for the contract.

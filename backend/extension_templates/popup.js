@@ -265,7 +265,7 @@
     var message = event.data || {};
     if (message.source !== 'mvmos-public-app' || message.appId !== config.appId) return;
     if (message.action === 'ready') {
-      if (runtimeSettings) sendContext(runtimeSettings);
+      if (runtimeSettings && !config.surface.local) sendContext(runtimeSettings);
       readyHandlers.forEach(function (fn) { try { fn(); } catch (_) {} });
       return;
     }
@@ -299,7 +299,7 @@
     if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error();
     serverOrigin = parsed.origin;
     document.getElementById('server').textContent = new URL(serverOrigin).host;
-    frame.src = frameUrl(values[1]);
+    if (!config.surface.local) frame.src = frameUrl(values[1]);
   });
 
   serverReady.catch(function () {
@@ -315,8 +315,10 @@
     // The frame may already have loaded while these were resolving, in which
     // case its load event is long gone and the context has to be sent straight
     // away; otherwise it goes as soon as the frame is there.
-    if (frameLoaded) sendContext(settings);
-    else frame.addEventListener('load', function () { sendContext(settings); });
+    if (!config.surface.local) {
+      if (frameLoaded) sendContext(settings);
+      else frame.addEventListener('load', function () { sendContext(settings); });
+    }
   }).catch(function () {
     frame.style.display = 'none';
     errorEl.style.display = 'block';

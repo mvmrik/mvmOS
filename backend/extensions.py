@@ -178,6 +178,7 @@ def load_extension_metadata(app_id: str) -> dict | None:
     public_chrome = surface.get("public_chrome") is True
     settings = extension.get("settings") or []
     distribution = extension.get("distribution") or {}
+    description = extension.get("description", manifest.get("description", ""))
     icon_file = extension.get("icon")
     if (
         icon_file is not None
@@ -187,7 +188,7 @@ def load_extension_metadata(app_id: str) -> dict | None:
         )
     ):
         return None
-    if not isinstance(settings, list) or not isinstance(distribution, dict):
+    if not isinstance(description, str) or not isinstance(settings, list) or not isinstance(distribution, dict):
         return None
 
     content_scripts = _content_scripts(app_dir, extension.get("content_scripts"))
@@ -213,7 +214,7 @@ def load_extension_metadata(app_id: str) -> dict | None:
         "app_id": app_id,
         "dir": app_dir,
         "name": manifest.get("name", app_id),
-        "description": manifest.get("description", ""),
+        "description": description,
         "icon": manifest.get("icon", "🧩"),
         "icon_file": icon_file,
         "public_url": public_url,
@@ -226,7 +227,7 @@ def load_extension_metadata(app_id: str) -> dict | None:
         "popup_scripts": popup_scripts,
         "commands": commands,
         "min_browser_version": {k: str(v) for k, v in min_browser.items()},
-        "surface": {"width": width, "public_chrome": public_chrome},
+        "surface": {"width": width, "public_chrome": public_chrome, "local": surface.get("local") is True},
         "settings": settings,
         "distribution": {
             "chrome_store_url": distribution.get("chrome_store_url"),
@@ -272,6 +273,8 @@ def _manifest(metadata: dict, browser: str) -> dict:
             "extension_pages": "script-src 'self'; object-src 'self'; frame-src http: https:"
         },
     }
+    if browser == "chrome" and metadata["min_browser_version"].get("chrome"):
+        result["minimum_chrome_version"] = metadata["min_browser_version"]["chrome"]
     if browser == "firefox":
         # Anything needing a newer Gecko than the shell's own baseline says so
         # in its extension.json — for instance a "world": "MAIN" content script,

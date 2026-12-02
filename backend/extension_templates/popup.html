@@ -6,6 +6,7 @@ body{display:flex;flex-direction:column;min-width:0}#bar{height:36px;display:fle
 #icon{font-size:17px}#name{font-size:12px;font-weight:700;white-space:nowrap}#server{font-size:11px;color:#a6adc8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;text-align:right}
 #settings{background:none;border:0;color:#a6adc8;cursor:pointer;font-size:16px;padding:3px}#settings:hover{color:#89b4fa}
 #frame{border:0;width:100%;max-width:100%;min-width:0;height:564px;background:#1e1e2e;display:block}#error{display:none;padding:24px;text-align:center;color:#f38ba8;font-size:13px}
+#frame[hidden]{display:none}
 </style></head><body>
 <div id="bar"><span id="icon"></span><span id="name"></span><span id="server"></span><button id="settings">⚙</button></div>
 <iframe id="frame" allow="clipboard-read; clipboard-write"></iframe><div id="error"></div>
