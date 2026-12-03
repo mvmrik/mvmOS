@@ -702,7 +702,7 @@ const AppStore = (() => {
     });
   }
 
-  async function openMvmosAppDetail(body, app) {
+  async function openMvmosAppDetail(body, app, editions = [app, ...(app.older_editions || [])]) {
     const esc = value => String(value || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     const reviewText = {
       siteLink: t('appstore_reviews_site_link'),
@@ -725,6 +725,40 @@ const AppStore = (() => {
     detail.style.display = 'flex';
     detail.classList.add('as-app-detail');
     detailBody.innerHTML = `<div class="as-app-detail-head"><span class="as-app-icon">${mvmOS.iconHTML({ icon: app.icon, iconImage: app.icon_image })}</span><div><div class="as-detail-name">${mvmOS.appName(app)}</div><div class="as-detail-ver">v${app.version || '—'}</div><div class="as-detail-source"></div></div></div><p class="as-detail-short">${app.description || ''}</p><div class="as-app-detail-actions"></div>${app.premium ? '<section class="as-premium-section"></section>' : ''}<a class="as-site-link" target="_blank" rel="noopener" href="https://mvmos.org/app/${encodeURIComponent(app.id)}">${reviewText.siteLink}</a><section class="as-review-section"><h3>${reviewText.title}</h3><div class="as-review-loading">${reviewText.loading}</div></section>`;
+    const actionsEl = detailBody.querySelector('.as-app-detail-actions');
+    const short = detailBody.querySelector('.as-detail-short');
+    if (editions.length > 1) {
+      const section = document.createElement('section');
+      section.className = 'as-detail-more';
+      section.innerHTML = `<h3>${_escHtml(t('appstore_other_editions'))}</h3><div class="as-app-detail-actions"></div>`;
+      const links = section.querySelector('div');
+      for (const edition of editions) {
+        if (edition.id === app.id) continue;
+        const button = document.createElement('button');
+        button.className = 's-btn s-btn-sm';
+        button.type = 'button';
+        button.textContent = `${mvmOS.appName(edition)} · v${edition.version}`;
+        button.addEventListener('click', () => openMvmosAppDetail(body, edition, editions));
+        links.appendChild(button);
+      }
+      actionsEl.after(section);
+    }
+    const reopen = extra => {
+      const updated = { ...app, ...extra, installed: true };
+      return openMvmosAppDetail(body, updated, editions.map(edition => edition.id === app.id ? updated : edition));
+    };
+    if (!app.installed && (app.zip_url || app.base_url || app.js_url)) {
+      const button = document.createElement('button');
+      button.className = 's-btn s-btn-sm';
+      button.type = 'button';
+      button.dataset.orig = button.textContent = t('appstore_install');
+      button.addEventListener('click', async () => {
+        if (await installMvmosApp(body, app, button, t('um_installing')) && actionsEl.isConnected) {
+          reopen({ update_available: false });
+        }
+      });
+      actionsEl.appendChild(button);
+    }
     const reviewsEl = detailBody.querySelector('.as-review-section');
     const premiumEl = detailBody.querySelector('.as-premium-section');
     if (premiumEl) loadPremiumSection(premiumEl, app);
@@ -732,7 +766,6 @@ const AppStore = (() => {
     // it has a translation: the short description, the long one and the capabilities.
     fetch(`/api/plugins/${encodeURIComponent(app.id)}/store-text?store_id=${encodeURIComponent(app.store_id || 0)}&lang=${encodeURIComponent(window.mvmOS.lang || 'en')}`)
       .then(r => r.json()).then(d => {
-        const short = detailBody.querySelector('.as-detail-short');
         if (!d || !short || !short.isConnected) return;
         if (d.description) short.textContent = d.description;
         const caps = Array.isArray(d.capabilities) ? d.capabilities : [];
@@ -740,13 +773,12 @@ const AppStore = (() => {
         const more = document.createElement('section');
         more.className = 'as-detail-more';
         more.innerHTML = `${d.long ? `<p class="as-detail-long">${_escHtml(d.long)}</p>` : ''}${caps.length ? `<h3>${_escHtml(t('appstore_capabilities'))}</h3><ul>${caps.map(c => `<li>${_escHtml(c)}</li>`).join('')}</ul>` : ''}`;
-        (detailBody.querySelector('.as-app-detail-actions') || short).after(more);
+        actionsEl.after(more);
       }).catch(() => {});
 
     // Everything you can do with an installed app: open it, its settings, pull the
     // newest version again when something is off, or remove it.
     async function setupActions() {
-      const actionsEl = detailBody.querySelector('.as-app-detail-actions');
       const plugins = await fetch('/api/plugins').then(r => r.json()).catch(() => []);
       const inst = Array.isArray(plugins) ? plugins.find(p => p.id === app.id) : null;
       if (!inst || !detailBody.contains(actionsEl)) return;
@@ -761,8 +793,6 @@ const AppStore = (() => {
         inst.is_system ? '' : btn('as-act-reinstall', `↻ ${t('appstore_reinstall')}`, `title="${esc(t('appstore_reinstall_hint'))}"`),
         inst.is_system ? '' : btn('s-btn-danger as-act-remove', t('appstore_remove')),
       ].join('');
-      const reopen = extra => openMvmosAppDetail(body, { ...app, ...extra, installed: true });
-
       actionsEl.querySelector('.as-act-open').addEventListener('click', () => openMvmosApp(app.id));
       actionsEl.querySelector('.as-act-settings')?.addEventListener('click', () => {
         body._as._pendingAppSettings = app.id;

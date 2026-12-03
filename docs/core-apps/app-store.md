@@ -12,6 +12,7 @@ App Store is the desktop client for browsing, installing, updating, and configur
 ## Capabilities
 
 - Browse apps by category from Store manifests.
+- See the newest major edition of an app in the catalog and install an earlier edition from its detail page. Each edition has its own data and updates.
 - Search a whole store from its own tab, across every category at once.
 - Install and update apps from the same interface, including a batch update that asks for backend approval once and leaves any failed update available to retry.
 - Manage widget and theme stores.

@@ -114,6 +114,34 @@ def _annotate(node: dict, annotate):
         _annotate(cat, annotate)
 
 
+def _group_app_editions(tree: dict):
+    """Keep the highest major release in the catalog and link its siblings."""
+    groups = {}
+
+    def collect(node):
+        for app in node["items"]:
+            root = app.get("edition_of")
+            key = (app["store_id"], root if isinstance(root, str) and root else app["id"])
+            groups.setdefault(key, []).append((node, app))
+        for category in node["categories"]:
+            collect(category)
+
+    collect(tree)
+    for entries in groups.values():
+        if len(entries) < 2:
+            continue
+        def rank(entry):
+            app = entry[1]
+            major = str(app.get("version", "")).split(".", 1)[0]
+            return (int(major) if major.isascii() and major.isdecimal() and len(major) <= 9 else 0, app["id"])
+
+        entries.sort(key=rank, reverse=True)
+        main = entries[0][1]
+        main["older_editions"] = [app for _, app in entries[1:]]
+        for node, app in entries[1:]:
+            node["items"].remove(app)
+
+
 async def build_merged_tree(stores: list, item_key: str, fetch, annotate) -> dict:
     """stores: dicts with id, name, official, manifest_url.
     Returns {"categories": [...], "errors": [store names that could not be read]}."""
@@ -145,6 +173,8 @@ async def build_merged_tree(stores: list, item_key: str, fetch, annotate) -> dic
                 "id": OTHER_ID, "name": "Other", "icon": "", "categories": [], "items": merged["items"]})
         merged["items"] = []
 
-    _prune(merged)
     _annotate(merged, annotate)
+    if item_key == "apps":
+        _group_app_editions(merged)
+    _prune(merged)
     return {"categories": merged["categories"], "errors": errors}
