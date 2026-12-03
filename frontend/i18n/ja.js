@@ -1553,6 +1553,8 @@ window._i18n = {
   'ssh_out_key_hint': '相手のサーバーで、そのユーザーの ~/.ssh/authorized_keys ファイルにこの行を追加してください。mvmOS はこの接続のためだけに鍵を作成し、接続を削除すると鍵も削除します。',
   'ssh_out_copy': 'コピー',
   'ssh_out_copied': 'コピーしました',
+  'ssh_out_open_terminal': 'ターミナルで開く',
+  'ssh_out_copy_failed': 'コマンドをコピーできませんでした。',
   'ssh_out_test': '接続をテスト',
   'ssh_out_testing': 'テスト中…',
   'ssh_out_test_ok': '接続に成功しました。',

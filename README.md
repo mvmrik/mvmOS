@@ -36,6 +36,9 @@ See the [File Manager guide](docs/core-apps/file-manager.md#disks-and-external-d
 domains, SSH keys and outgoing SSH connections that show other servers as shared folders, and scheduled backups you can download or restore. Watch CPU, memory and
 disk while you do it. System changes require administrator rights checked by the server;
 sudo users confirm their own password, with a key valid for fifteen minutes without use.
+From Core 1.34.0, open an outgoing SSH connection directly from Settings or run
+`mvmssh` with the connection name in Terminal. The connection uses the owner's
+Linux account and follows its configured schedule. See the [Terminal guide](docs/core-apps/terminal.md#outgoing-ssh-connections).
 
 **Make it yours.** Wallpapers, themes, a screensaver, desktop and taskbar widgets, a
 configurable start menu, default apps for every file type, and an interface in nine

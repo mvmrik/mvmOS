@@ -24,6 +24,7 @@ import sys
 import threading
 import time
 import hashlib
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
@@ -150,6 +151,28 @@ def _load(cid):
 
 def allowed_now(row, now=None):
     return _is_allowed(row, now or datetime.now())
+
+
+def _normalized_alias(alias):
+    return "".join(alias.casefold().split())
+
+
+def resolve_alias(owner, alias):
+    """Resolve an owner's connection ID or name, ignoring case and whitespace in names."""
+    if re.fullmatch(r"[0-9a-f]{32}", alias):
+        row = _load(alias)
+        if row and row["owner"] == owner:
+            return row
+        raise HTTPException(404, "SSH connection not found")
+    normalized = _normalized_alias(alias)
+    with get_conn() as conn:
+        rows = [dict(row) for row in conn.execute("SELECT * FROM ssh_connections WHERE owner=?", (owner,))]
+    matches = [row for row in rows if normalized and _normalized_alias(row["name"]) == normalized]
+    if len(matches) > 1:
+        raise HTTPException(409, "More than one SSH connection has this name; use its ID")
+    if not matches:
+        raise HTTPException(404, "SSH connection not found")
+    return matches[0]
 
 
 def grant(grant_id):
@@ -423,7 +446,16 @@ async def list_connections(session=Depends(get_current_session)):
     now = datetime.now()
     with get_conn() as c:
         rows = [dict(r) for r in c.execute("SELECT * FROM ssh_connections WHERE owner=? ORDER BY created DESC", (owner,))]
-    return JSONResponse({"connections": [_public(r, now) for r in rows], "can_admin": _is_admin(owner),
+    counts = Counter(_normalized_alias(row["name"]) for row in rows)
+    connections = []
+    for row in rows:
+        name = row["name"]
+        alias = _normalized_alias(name)
+        if (not alias or counts[alias] != 1 or not name.isprintable()
+                or name in {"--", "--help"} or re.fullmatch(r"[0-9a-f]{32}", name)):
+            name = row["id"]
+        connections.append({**_public(row, now), "terminal_command": "mvmssh " + shlex.quote(name)})
+    return JSONResponse({"connections": connections, "can_admin": _is_admin(owner),
                          "available": bool(shutil.which("ssh"))},
                         headers={"Cache-Control": "private, no-store"})
 

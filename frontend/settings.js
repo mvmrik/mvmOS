@@ -2842,16 +2842,53 @@ const Settings = (() => {
       return ov;
     };
     const rows = data.connections.map(c => `
-      <div class="settings-row" style="align-items:flex-start;gap:12px">
-        <div style="flex:1;min-width:0"><div style="font-weight:600">${esc(c.name)} ${!c.enabled ? `<span style="color:var(--text-dim);font-size:.75rem">${t('ssh_out_disabled')}</span>` : c.active_now ? `<span style="color:#55b971;font-size:.75rem">${t('ssh_access_active')}</span>` : `<span style="color:var(--text-dim);font-size:.75rem">${t('ssh_access_inactive')}</span>`}</div>
+      <div class="settings-row" style="align-items:flex-start;flex-wrap:wrap;gap:8px 12px">
+        <div style="flex:1 1 11rem;min-width:0"><div style="font-weight:600">${esc(c.name)} ${!c.enabled ? `<span style="color:var(--text-dim);font-size:.75rem">${t('ssh_out_disabled')}</span>` : c.active_now ? `<span style="color:#55b971;font-size:.75rem">${t('ssh_access_active')}</span>` : `<span style="color:var(--text-dim);font-size:.75rem">${t('ssh_access_inactive')}</span>`}</div>
         <div style="font:0.78rem monospace;color:var(--text-dim);margin-top:3px">${esc(c.username)}@${esc(c.host)}${c.port !== 22 ? ':' + c.port : ''}${c.base_path ? ' · ' + esc(c.base_path) : ''}</div>
+        <details class="ssh-out-command" data-id="${esc(c.id)}" style="margin-top:4px">
+          <summary dir="ltr" style="display:block;width:fit-content;max-width:100%;font:0.78rem monospace;color:var(--text);text-decoration:underline;overflow-wrap:anywhere;cursor:pointer">${esc(c.terminal_command)}</summary>
+          <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:5px">
+            <button type="button" class="s-btn-sm ssh-out-copy-command">${t('ssh_out_copy')}</button>
+            <button type="button" class="s-btn-sm ssh-out-open-terminal">${t('ssh_out_open_terminal')}</button>
+          </div>
+        </details>
         <div style="font-size:.76rem;color:var(--text-dim);margin-top:4px">${t('ssh_access_schedule')}: ${c.days.map(d => dayNames[d]).join(', ')} · ${formatTime(c.start_time)}–${formatTime(c.end_time)}</div></div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end"><button class="s-btn-sm ssh-out-key" data-id="${c.id}">${t('ssh_out_show_key')}</button><button class="s-btn-sm ssh-out-edit" data-id="${c.id}">${t('ssh_access_settings')}</button><button class="s-btn-sm s-btn-danger ssh-out-delete" data-id="${c.id}">${t('ssh_access_remove')}</button></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;margin-left:auto"><button class="s-btn-sm ssh-out-key" data-id="${c.id}">${t('ssh_out_show_key')}</button><button class="s-btn-sm ssh-out-edit" data-id="${c.id}">${t('ssh_access_settings')}</button><button class="s-btn-sm s-btn-danger ssh-out-delete" data-id="${c.id}">${t('ssh_access_remove')}</button></div>
       </div>`).join('');
     panel.innerHTML = `<div class="settings-section"><div class="settings-section-title">${t('ssh_mode_outgoing')}</div>${!data.available ? `<div style="margin-top:10px;color:#e05555;font-size:.82rem">${t('ssh_out_unavailable')}</div>` : ''}</div>
       <div class="settings-section"><div>${rows || `<div style="color:var(--text-dim);font-size:.83rem">${t('ssh_out_empty')}</div>`}</div>
       ${data.can_admin ? `<button class="s-btn s-btn-primary" id="ssh-out-add" style="margin-top:12px" ${data.available ? '' : 'disabled'}>${t('ssh_out_add')}</button>` : `<div style="margin-top:10px;color:var(--text-dim);font-size:.82rem">${t('ssh_out_admin_required')}</div>`}</div>`;
     const refresh = () => renderSshOutgoing(panel, esc);
+
+    panel.querySelectorAll('.ssh-out-command').forEach(menu => {
+      const connection = data.connections.find(c => c.id === menu.dataset.id);
+      menu.querySelector('.ssh-out-copy-command').onclick = async () => {
+        try {
+          if (navigator.clipboard) await navigator.clipboard.writeText(connection.terminal_command);
+          else {
+            const field = document.createElement('textarea');
+            field.value = connection.terminal_command;
+            field.style.cssText = 'position:fixed;opacity:0';
+            field.readOnly = true;
+            menu.appendChild(field);
+            try {
+              field.select();
+              if (!document.execCommand('copy')) throw new Error('copy failed');
+            } finally { field.remove(); }
+          }
+          menu.open = false;
+          menu.querySelector('summary').focus();
+          mvmOS.toast(t('ssh_out_copied'));
+        } catch (_) { mvmOS.toast(t('ssh_out_copy_failed')); }
+      };
+      menu.querySelector('.ssh-out-open-terminal').onclick = async () => {
+        menu.open = false;
+        try {
+          if (!/^[0-9a-f]{32}$/.test(connection.id)) throw new Error('invalid connection ID');
+          await Terminal.run(`mvmssh ${connection.id}`, { newWindow: true });
+        } catch (_) { mvmOS.toast(t('tc_run_failed')); }
+      };
+    });
 
     function showKey(connection) {
       const ov = overlay(`<div style="font-weight:700;margin-bottom:10px">${t('ssh_out_key_title')}</div><div style="font-size:.8rem;color:var(--text-dim);line-height:1.45;margin-bottom:10px">${t('ssh_out_key_hint')}</div><textarea readonly rows="4" class="s-input" style="width:100%;box-sizing:border-box;font:0.74rem monospace;resize:none">${esc(connection.public_key)}</textarea><div id="sok-result" style="font-size:.8rem;margin-top:10px;min-height:1.2em"></div><div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px"><button class="s-btn-sm" id="sok-copy">${t('ssh_out_copy')}</button><button class="s-btn-sm" id="sok-test">${t('ssh_out_test')}</button><button class="s-btn" id="sok-done">${t('ssh_out_done')}</button></div>`);

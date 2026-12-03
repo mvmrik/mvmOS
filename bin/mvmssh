@@ -1,0 +1,7 @@
+#!/bin/sh
+# Run the client with the Python environment that mvmOS installs alongside it.
+case "$0" in
+    */*) bin_dir=${0%/*} ;;
+    *) bin_dir=. ;;
+esac
+exec "$bin_dir/../venv/bin/python" -I "$bin_dir/../backend/ssh_terminal_client.py" "$@"

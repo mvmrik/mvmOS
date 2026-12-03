@@ -1553,6 +1553,8 @@ window._i18n = {
   'ssh_out_key_hint': '将此行添加到另一台服务器上该用户的 ~/.ssh/authorized_keys 文件中。mvmOS 仅为此连接创建了该密钥，并会在移除连接时将其删除。',
   'ssh_out_copy': '复制',
   'ssh_out_copied': '已复制',
+  'ssh_out_open_terminal': '在终端中打开',
+  'ssh_out_copy_failed': '无法复制命令。',
   'ssh_out_test': '测试连接',
   'ssh_out_testing': '测试中…',
   'ssh_out_test_ok': '连接成功。',

@@ -78,6 +78,7 @@ from .backup import router as backup_router
 from .scheduler import router as scheduler_router
 from .ssh_access import router as ssh_access_router, init_ssh_access_db
 from . import ssh_connections
+from . import ssh_terminal
 from .startup import router as startup_router, _init_startup_db, run_startup_apps
 from . import public_hosts
 from .apphub import router as apphub_router, public_page_router as apphub_public_router, _init_db as _init_apphub_db, is_app_public
@@ -155,6 +156,16 @@ app.include_router(extensions_router)
 app.include_router(wizard_router)
 
 app_backends.load_all(app)
+
+@app.on_event("startup")
+async def _start_ssh_terminal():
+    ssh_terminal.start()
+
+
+@app.on_event("shutdown")
+async def _stop_ssh_terminal():
+    ssh_terminal.stop()
+
 
 @app.on_event("startup")
 async def _run_startup_apps():

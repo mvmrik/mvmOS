@@ -1553,6 +1553,8 @@ window._i18n = {
   'ssh_out_key_hint': 'Añada esta línea al archivo ~/.ssh/authorized_keys de ese usuario en el otro servidor. mvmOS creó la clave solo para esta conexión y la elimina cuando se quita la conexión.',
   'ssh_out_copy': 'Copiar',
   'ssh_out_copied': 'Copiado',
+  'ssh_out_open_terminal': 'Abrir en la terminal',
+  'ssh_out_copy_failed': 'No se pudo copiar el comando.',
   'ssh_out_test': 'Probar conexión',
   'ssh_out_testing': 'Probando…',
   'ssh_out_test_ok': 'Conexión correcta.',

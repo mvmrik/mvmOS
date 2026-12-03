@@ -21,17 +21,17 @@ const Terminal = (() => {
     if (i !== -1) { sessions.splice(i, 1); sessions.push(s); }
   }
 
-  // Type a line into the terminal in use, opening one first when there is none.
+  // Type a line into the terminal in use, or a dedicated new window when requested.
   // Rejects when no terminal came up in time.
-  async function run(text) {
-    let s = live().at(-1);
+  async function run(text, { newWindow = false } = {}) {
+    let s = newWindow ? null : live().at(-1);
     if (!s) {
-      openWindow();
-      for (let i = 0; i < 30 && !(s = live().at(-1)); i++) await sleep(100);
+      const id = openWindow();
+      for (let i = 0; i < 30 && !(s = live().find(session => session.id === id)); i++) await sleep(100);
     }
     if (!s) throw new Error('no terminal');
     for (let i = 0; i < 80 && !s.ready(); i++) await sleep(100);
-    if (!s.ready()) throw new Error('terminal not ready');
+    if (!s.body.isConnected || !s.ready()) throw new Error('terminal not ready');
     if (window.Desktop) Desktop.focusWindow(s.id);
     s.send(text);
   }
@@ -336,6 +336,7 @@ const Terminal = (() => {
       },
       onClose() { if (conn) conn.close(); },
     });
+    return id;
   }
 
   // ── Desktop terminal (xterm.js) ───────────────────────────────────────────
@@ -438,11 +439,11 @@ const Terminal = (() => {
         if (term) try { term.dispose(); } catch (_) {}
       },
     });
+    return id;
   }
 
   function openWindow() {
-    if (isMobile()) openMobileWindow();
-    else openDesktopWindow();
+    return isMobile() ? openMobileWindow() : openDesktopWindow();
   }
 
   return { openWindow, run };

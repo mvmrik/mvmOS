@@ -22,6 +22,12 @@ Terminal opens a real interactive Linux shell in the mvmOS desktop. It is not a 
 
 Terminal starts with a UTF-8 locale, including when opening a login shell for another user. Persistent tmux sessions run in UTF-8 mode too, so Cyrillic and other non-ASCII text stays readable when the service started without a locale.
 
+## Outgoing SSH connections
+
+In a new mvmOS Terminal, run `mvmssh vps2` to open an interactive session using the saved outgoing connection named **VPS 2**. The command matches names regardless of case or spaces. In Settings → SSH Access → Outgoing, select the displayed command to copy it or open a new Terminal window connected to that server. Settings shows the unique ID in the command when the name is ambiguous. The same Linux account must own the connection, and the connection must be enabled and within its schedule.
+
+Use `mvmssh vps2 -- 'df -h'` for a single command on the remote server.
+
 ## Saved commands and the quick prompt
 
 Commands you run often can be saved once and started with a click instead of being typed again.

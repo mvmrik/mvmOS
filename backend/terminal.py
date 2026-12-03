@@ -18,6 +18,7 @@ router = APIRouter()
 TMUX = shutil.which("tmux")
 TMUX_SOCKET = "mvmos"
 TMUX_CONF = os.path.join(os.path.dirname(__file__), "terminal.tmux.conf")
+MVMOS_BIN = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "bin"))
 _SID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
@@ -81,15 +82,18 @@ async def terminal_ws(websocket: WebSocket, session: str | None = Cookie(default
 
     sid = websocket.query_params.get("sid") or ""
     tmux_session = f"{eu}-{sid}" if TMUX and _SID_RE.match(sid) else None
+    shell = ["/bin/bash", "--login", "-c",
+             f'export PATH={shlex.quote(MVMOS_BIN)}:"$PATH"; exec "${{SHELL:-/bin/bash}}" -i']
 
     if tmux_session:
-        cmd = _as_user(eu, _tmux_argv(eu, "new-session", "-A", "-s", tmux_session, "-c", cwd, "-e", f"LANG={LANG}"), needs_sudo)
+        cmd = _as_user(eu, _tmux_argv(eu, "new-session", "-A", "-s", tmux_session, "-c", cwd,
+                                    "-e", f"LANG={LANG}", shlex.join(shell)), needs_sudo)
     elif needs_sudo or (eu and eu != "root"):
         # A login shell (runuser -l) always starts in the user's home, so the
         # folder asked for has to be entered explicitly before the shell starts.
-        cmd = _as_user(eu, ["/bin/bash", "-c", f"cd {shlex.quote(cwd)} && exec bash -i"], needs_sudo)
+        cmd = _as_user(eu, ["/bin/bash", "-c", f"cd {shlex.quote(cwd)} && exec {shlex.join(shell)}"], needs_sudo)
     else:
-        cmd = ["/bin/bash", "--login"]
+        cmd = shell
 
     proc = PtyProcess.spawn(
         cmd,
