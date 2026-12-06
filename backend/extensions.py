@@ -196,12 +196,15 @@ def load_extension_metadata(app_id: str) -> dict | None:
     popup_scripts = _app_scripts(app_dir, extension.get("popup_scripts"), single=True)
     commands = _commands(extension.get("commands"))
     host_permissions = extension.get("host_permissions") or []
+    optional_host_permissions = extension.get("optional_host_permissions") or []
     min_browser = extension.get("min_browser_version") or {}
     if (
         content_scripts is None or background is None or popup_scripts is None
         or commands is None
         or not isinstance(host_permissions, list)
         or not all(isinstance(x, str) and _MATCH_RE.fullmatch(x) for x in host_permissions)
+        or not isinstance(optional_host_permissions, list)
+        or not all(isinstance(x, str) and _MATCH_RE.fullmatch(x) for x in optional_host_permissions)
         or not isinstance(min_browser, dict)
         or any(
             key not in _TARGETS or not _VERSION_RE.fullmatch(str(value))
@@ -222,6 +225,7 @@ def load_extension_metadata(app_id: str) -> dict | None:
         "targets": targets,
         "permissions": permissions,
         "host_permissions": host_permissions,
+        "optional_host_permissions": optional_host_permissions,
         "content_scripts": content_scripts,
         "background": background,
         "popup_scripts": popup_scripts,
@@ -287,6 +291,8 @@ def _manifest(metadata: dict, browser: str) -> dict:
         }
     if metadata["host_permissions"]:
         result["host_permissions"] = metadata["host_permissions"]
+    if metadata["optional_host_permissions"]:
+        result["optional_host_permissions"] = metadata["optional_host_permissions"]
     if metadata["content_scripts"]:
         result["content_scripts"] = [
             {**entry, "js": _flat_names(entry["js"])} for entry in metadata["content_scripts"]
