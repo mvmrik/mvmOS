@@ -77,7 +77,7 @@ extension for Chrome and Firefox brings those public apps into the browser toolb
 Companion extensions can add their own popup controls and declare optional access
 to websites. Apps that offer both builds let you choose Chrome or Firefox in the
 extension download dialog. The
-public header lets visitors switch directly between their apps, and a closed Community feed lets profiles of the same server share posts, photos and what they did in an app with everyone, their favourites or chosen people.
+public header lets visitors switch directly between their apps, and a closed Community feed lets profiles of the same server share posts, photos and what they did in an app with everyone, their favourites or chosen people. Apps can also send private cards with actions to that feed, such as Game Hub invitations.
 
 Public apps can opt into access checks per Apps Hub profile with `public_profile_access: true` and their own private `_can_access_public(user_id)` hook in `app_api.py`. Core filters discovery; ownership, sharing roles and route authorization remain in the app. See [Apps Hub documentation](docs/core-apps/apps-hub.md#profile-specific-app-visibility) and the Store developer guide for the contract.
 

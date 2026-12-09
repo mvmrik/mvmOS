@@ -47,7 +47,7 @@
     if (!r.ok) {
       var detail = '';
       try { detail = (await r.json()).detail || ''; } catch (e) {}
-      throw new Error(typeof detail === 'string' && detail.indexOf('feed_') === 0 ? T(detail, detail) : T('feed_err_generic', 'Something went wrong. Try again.'));
+      throw new Error(typeof detail === 'string' && detail.indexOf('feed_') === 0 ? T(detail) : T('feed_err_generic', 'Something went wrong. Try again.'));
     }
     return r.json();
   }
@@ -72,7 +72,13 @@
       return '<span class="mvf-av" style="width:' + size + 'px;height:' + size + 'px">' + u.avatar_svg + '</span>';
     }
     var letter = esc(((u.display_name || u.username || '?')[0] || '?').toUpperCase());
-    return '<span class="mvf-av mvf-av-l" style="width:' + size + 'px;height:' + size + 'px;font-size:' + Math.round(size * 0.48) + 'px;background:' + esc(u.avatar_color || '#585b70') + '">' + letter + '</span>';
+    var background = /^#[0-9a-f]{6}$/i.test(u.avatar_color) ? u.avatar_color : '#585b70';
+    var linear = background.slice(1).match(/../g).map(function (channel) {
+      var value = parseInt(channel, 16) / 255;
+      return value <= .04045 ? value / 12.92 : Math.pow((value + .055) / 1.055, 2.4);
+    });
+    var foreground = linear[0] * .2126 + linear[1] * .7152 + linear[2] * .0722 > .179 ? '#000' : '#fff';
+    return '<span class="mvf-av mvf-av-l" style="width:' + size + 'px;height:' + size + 'px;font-size:' + Math.round(size * 0.48) + 'px;background:' + background + ';color:' + foreground + '">' + letter + '</span>';
   }
 
   // ── Apps, by id, for the small "from <app>" line under a post ────────
@@ -177,7 +183,7 @@
       '.mvf-media.n1 img{object-fit:contain;max-height:520px}',
       '.mvf-quote{margin-top:10px;border:1px solid var(--border,#45475a);border-radius:12px;padding:12px}',
       '.mvf-missing{margin-top:10px;padding:12px;border-radius:12px;background:var(--surface2,#313244);color:var(--fg2,var(--text-dim,#a6adc8));font-size:.85rem}',
-      '.mvf-acts{display:flex;gap:4px;margin-top:10px;border-top:1px solid var(--border,#45475a);padding-top:8px}',
+      '.mvf-acts{display:flex;flex-wrap:wrap;gap:4px;margin-top:10px;border-top:1px solid var(--border,#45475a);padding-top:8px}',
       '.mvf-act{flex:1;display:flex;align-items:center;justify-content:center;gap:6px;background:none;border:none;color:var(--fg2,var(--text-dim,#a6adc8));' +
         'font:inherit;font-size:.88rem;padding:8px;border-radius:9px;cursor:pointer}',
       '.mvf-act:hover:not(:disabled){background:var(--surface2,#313244);color:var(--fg,var(--text,#cdd6f4))}',
@@ -200,6 +206,13 @@
       '.mvf-btn-ghost{background:var(--surface2,#313244);color:var(--fg,var(--text,#cdd6f4))}',
       '.mvf-empty{text-align:center;color:var(--fg2,var(--text-dim,#a6adc8));padding:40px 16px;font-size:.95rem;line-height:1.5}',
       '.mvf-more{align-self:center}',
+      '.mvf-card-pinned{border-inline-start:4px solid var(--accent,#89b4fa)}',
+      '.mvf-card-label{font-size:.78rem;font-weight:700;color:var(--fg,var(--text,#cdd6f4))}',
+      '.mvf-card-text{white-space:pre-wrap}',
+      '.mvf-card-controls,.mvf-card-fields{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}',
+      '.mvf-card-fields>div{min-width:min(100%,160px);flex:1;display:grid;gap:4px;font-size:.85rem}',
+      '.mvf-card-fields .mvf-inp{width:100%;border-radius:8px}',
+      '.mvf-card-error{font-size:.85rem;color:var(--fg,var(--text,#cdd6f4));margin-top:8px}',
       '.mvf-new{position:sticky;top:8px;z-index:5;align-self:center;box-shadow:0 4px 14px rgba(0,0,0,.3)}',
       '.mvf-light{position:fixed;inset:0;z-index:3000;background:rgba(0,0,0,.88);display:flex;align-items:center;justify-content:center;cursor:zoom-out}',
       '.mvf-light img{max-width:96vw;max-height:94vh;object-fit:contain}',
@@ -697,6 +710,116 @@
 
   // ── The feed ─────────────────────────────────────────────────────────
   /* opts: {me, onSeen()} */
+  function localized(value) {
+    if (typeof value === 'string') return value;
+    var code = lang() || 'en';
+    return value[code] || value[code.split('-')[0]] || value.en || Object.values(value)[0] || '';
+  }
+
+  function cardTime(iso) {
+    var picker = window.mvmOS?.dateTimePicker;
+    var epoch = Date.parse(iso) / 1000;
+    var options = { type: 'datetime', lang: lang() };
+    return picker && Number.isFinite(epoch) ? picker.format(picker.fromEpoch(epoch, options), options) : '';
+  }
+
+  function renderCard(card, ctx) {
+    var el = document.createElement('article');
+    el.className = 'mvf-card' + (card.important ? ' mvf-card-pinned' : '');
+    var source = localized(card.source);
+    el.innerHTML = '<div class="mvf-post-hdr">' + (card.author ? avatar(card.author, 36) : '')
+      + '<div class="mvf-who"><div class="mvf-name">' + esc(card.author ? card.author.display_name : source) + '</div>'
+      + '<div class="mvf-meta">' + (card.author ? '<span>' + esc(source) + '</span>' : '')
+      + '<time datetime="' + esc(card.created_at) + '">' + esc(cardTime(card.created_at)) + '</time></div>'
+      + '</div><span class="mvf-card-label"></span></div>'
+      + '<div class="mvf-text mvf-card-text">' + esc(localized(card.text)) + '</div>';
+    var label = el.querySelector('.mvf-card-label');
+    if (card.state !== 'pending') {
+      label.textContent = T('feed_card_' + card.state);
+      return el;
+    }
+    if (card.important) label.textContent = '📌 ' + T('feed_card_important', 'Important');
+    var inputs = Object.create(null);
+    if (card.fields.length) {
+      var fields = document.createElement('div');
+      fields.className = 'mvf-card-fields';
+      card.fields.forEach(function (field) {
+        var group = document.createElement('div');
+        var fieldLabel = document.createElement('label');
+        fieldLabel.textContent = localized(field.label);
+        var control = document.createElement(field.type === 'select' ? 'select' : 'input');
+        control.id = 'mvf-card-' + card.id + '-' + field.id;
+        fieldLabel.htmlFor = control.id;
+        control.className = 'mvf-inp';
+        if (field.type === 'select') {
+          control.add(new Option('', ''));
+          Object.entries(field.options).forEach(function ([key, value]) {
+            control.add(new Option(localized(value), key));
+          });
+        } else {
+          control.type = field.type;
+          if (field.type === 'text') control.maxLength = 2000;
+          if (field.type === 'number') control.step = 'any';
+        }
+        inputs[field.id] = control;
+        group.append(fieldLabel, control);
+        fields.appendChild(group);
+      });
+      el.appendChild(fields);
+    }
+    var controls = document.createElement('div');
+    controls.className = 'mvf-card-controls';
+    var error = document.createElement('div');
+    error.className = 'mvf-card-error';
+    error.setAttribute('role', 'alert');
+    error.hidden = true;
+    var actions = card.actions.slice();
+    if (card.important) actions.push({ id: 'later', label: T('feed_card_later', 'Later'), fields: [] });
+    actions.forEach(function (action) {
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'mvf-btn' + (action.primary ? '' : ' mvf-btn-ghost');
+      button.textContent = localized(action.label);
+      button.onclick = async function () {
+        var values = Object.create(null);
+        for (var field of card.fields) {
+          if (!action.fields.includes(field.id)) continue;
+          var control = inputs[field.id];
+          control.required = field.required;
+          if (!control.reportValidity()) return;
+          if (control.value !== '') values[field.id] = field.type === 'number' ? control.valueAsNumber : control.value;
+        }
+        var popup = action.opens_page && ctx.openInNewWindow ? window.open('', '_blank') : null;
+        if (popup) popup.opener = null;
+        error.hidden = true;
+        controls.querySelectorAll('button').forEach(b => { b.disabled = true; });
+        el.dataset.acting = '1';
+        try {
+          var result = await api('/cards/' + card.id + '/action', {
+            method: 'POST', json: { action: action.id, values: values },
+          });
+          ctx.updateCard(card, result);
+          if (ctx.onSeen) ctx.onSeen();
+          if (result.url) {
+            var destination = new URL(result.url, location.origin);
+            if (destination.origin !== location.origin) throw new Error(T('feed_card_unavailable'));
+            (popup || window).location.assign(destination.href);
+          } else if (popup) popup.close();
+        } catch (e) {
+          if (popup) popup.close();
+          error.textContent = e.message;
+          error.hidden = false;
+        } finally {
+          delete el.dataset.acting;
+          controls.querySelectorAll('button').forEach(b => { b.disabled = false; });
+        }
+      };
+      controls.appendChild(button);
+    });
+    if (actions.length) el.append(controls, error);
+    return el;
+  }
+
   function mount(container, opts) {
     opts = opts || {};
     ensureStyle();
@@ -729,43 +852,100 @@
     more.hidden = true;
     root.appendChild(more);
 
-    var oldest = 0, newest = 0, apps = {}, alive = true;
-    var ctx = { me: me, onPosted: function (post) { prepend(post); } };
+    var cursor = null, newest = 0, apps = {}, alive = true, loading = 0;
+    var cards = new Map();
+    var ctx = { me: me, openInNewWindow: opts.openInNewWindow,
+      onPosted: function (post) { prepend(post); }, updateCard: updateCard, onSeen: opts.onSeen };
 
-    function prepend(post) {
-      var empty = list.querySelector('.mvf-empty');
-      if (empty) empty.remove();
-      list.insertBefore(renderPost(post, apps, ctx), list.firstChild);
-      if (post.id > newest) { newest = post.id; markSeen(); }
+    function insert(item, old) {
+      var isCard = item.kind === 'card';
+      var node = isCard ? renderCard(item, ctx) : renderPost(item, apps, ctx);
+      var order = [item.important ? 1 : 0, item.sort_at || item.created_at, isCard ? 1 : 0, item.id];
+      node.feedOrder = order;
+      if (old) old.remove();
+      var next = Array.from(list.children).find(function (entry) {
+        if (!entry.feedOrder) return false;
+        var difference = order.findIndex((value, i) => value !== entry.feedOrder[i]);
+        return difference >= 0 && order[difference] > entry.feedOrder[difference];
+      });
+      list.insertBefore(node, next || null);
+      if (isCard) cards.set(item.id, { card: item, node: node });
     }
 
-    function markSeen() {
-      if (!newest) return;
-      api('/seen', { method: 'POST', json: { id: newest } }).then(function () {
-        if (opts.onSeen) opts.onSeen();
+    function prepend(post) {
+      if (!alive || list.querySelector('[data-id="' + post.id + '"]')) return;
+      var empty = list.querySelector('.mvf-empty');
+      if (empty) empty.remove();
+      insert(post);
+      if (post.id > newest) { newest = post.id; markSeen([]); }
+    }
+
+    function markSeen(ids) {
+      if (!newest && !ids.length) return;
+      api('/seen', { method: 'POST', json: { id: newest, cards: ids } }).then(function () {
+        if (alive && opts.onSeen) opts.onSeen();
       }).catch(function () {});
     }
 
+    function updateCard(card, result) {
+      var entry = cards.get(card.id);
+      if (!alive || !entry || entry.card !== card) return;
+      var important = result.state === 'pending' && (result.important ?? card.important);
+      var sortAt = result.sort_at ?? card.sort_at;
+      if (card.state === result.state && card.important === important && card.sort_at === sortAt) return;
+      var values = Array.from(entry.node.querySelectorAll('.mvf-card-fields input, .mvf-card-fields select'), c => c.value);
+      card.state = result.state;
+      card.important = important;
+      card.sort_at = sortAt;
+      insert(card, entry.node);
+      cards.get(card.id).node.querySelectorAll('.mvf-card-fields input, .mvf-card-fields select').forEach((c, i) => { c.value = values[i]; });
+    }
+
+    async function refreshCards() {
+      var pending = Array.from(cards.values()).filter(entry => entry.card.state === 'pending');
+      for (var i = 0; i < pending.length && alive; i += 50) {
+        var batch = pending.slice(i, i + 50);
+        try {
+          var states = await api('/cards/status?ids=' + batch.map(entry => entry.card.id).join(','));
+          batch.forEach(function (entry) {
+            if (cards.get(entry.card.id) === entry && states[entry.card.id] && !entry.node.dataset.acting) {
+              updateCard(entry.card, states[entry.card.id]);
+            }
+          });
+        } catch (_) {}
+      }
+    }
+
     async function load(older) {
+      var request = ++loading;
       more.disabled = true;
       try {
         apps = await loadApps();
-        var r = await api('?limit=20' + (older && oldest ? '&before=' + oldest : ''));
-        if (!older) list.innerHTML = '';
-        r.posts.forEach(function (p) {
-          list.appendChild(renderPost(p, apps, ctx));
-          if (!oldest || p.id < oldest) oldest = p.id;
-          if (p.id > newest) newest = p.id;
+        await window.mvmOS?.dateTimePicker?.ready();
+        var r = await api('/stream?limit=20' + (older && cursor ? '&cursor=' + encodeURIComponent(cursor) : ''));
+        if (!alive || request !== loading) return;
+        if (!older) { list.innerHTML = ''; cards.clear(); }
+        var seen = [];
+        r.items.forEach(function (item) {
+          if (item.kind === 'card') {
+            if (!cards.has(item.id)) insert(item);
+            seen.push(item.id);
+          } else {
+            if (!list.querySelector('[data-id="' + item.id + '"]')) insert(item);
+            if (item.id > newest) newest = item.id;
+          }
         });
-        if (!older && !r.posts.length) {
+        if (!older && !r.items.length) {
           list.innerHTML = '<div class="mvf-card mvf-empty">' + esc(T('feed_empty', 'No posts yet. Share something, or add people to your favourites to see what they share with you.')) + '</div>';
         }
-        more.hidden = r.posts.length < 20;
-        if (!older) markSeen();
+        cursor = r.cursor;
+        more.hidden = !cursor;
+        markSeen(seen);
       } catch (e) {
-        if (!older) list.innerHTML = '<div class="mvf-card mvf-empty">' + esc(e.message) + '</div>';
+        if (alive && request === loading && !older) list.innerHTML = '<div class="mvf-card mvf-empty">' + esc(e.message) + '</div>';
+      } finally {
+        if (request === loading) more.disabled = false;
       }
-      more.disabled = false;
     }
 
     start.onclick = function () { compose({ onPosted: ctx.onPosted }); };
@@ -781,7 +961,7 @@
     };
     more.onclick = function () { load(true); };
     newBtn.onclick = function () {
-      newBtn.hidden = true; oldest = 0; newest = 0; load(false);
+      newBtn.hidden = true; load(false);
       root.scrollIntoView({ block: 'start', behavior: 'smooth' });
     };
 
@@ -794,11 +974,11 @@
     return {
       // Something new arrived while the feed was open: offered, not forced in.
       notifyNew: function (count) {
-        if (!count) return;
-        newBtn.textContent = '↑ ' + T('feed_new_posts', 'New posts ({n})', { n: count });
-        newBtn.hidden = false;
+        newBtn.textContent = '↑ ' + T('feed_new_items', 'New in Community ({n})', { n: count });
+        newBtn.hidden = !count;
       },
-      reload: function () { oldest = 0; newest = 0; load(false); },
+      refreshCards: refreshCards,
+      reload: function () { load(false); },
       destroy: function () { alive = false; window.removeEventListener('mvm-feed-posted', onPosted); },
     };
   }

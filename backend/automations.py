@@ -194,6 +194,8 @@ def _route_events(app_id: str) -> dict:
     r = loader.get_router(app_id) if loader else None
     out = {}
     for route in getattr(r, "routes", []) or []:
+        if getattr(getattr(route, "endpoint", None), "_mvm_private_action", False):
+            continue
         methods = getattr(route, "methods", None) or set()
         name = getattr(route, "name", "")
         if not (methods & WRITE_METHODS and name and not name.startswith("_")) or name in out:
@@ -786,7 +788,8 @@ async def watch_requests(request, call_next):
         if token and response.status_code < 400:
             endpoint = request.scope.get("endpoint")
             if (endpoint is not None and app_id != APP_ID
-                    and getattr(endpoint, "__module__", "") == f"app_public_{app_id}"):
+                    and getattr(endpoint, "__module__", "") == f"app_public_{app_id}"
+                    and not getattr(endpoint, "_mvm_private_action", False)):
                 notice(app_id, endpoint.__name__, token=token,
                        data=event_data(body, request.scope.get("path_params")))
     except Exception:

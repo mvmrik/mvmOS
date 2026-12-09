@@ -28,7 +28,8 @@
   .tab{flex:1;min-width:0;background:none;border:none;padding:10px 14px;font-size:.88rem;color:var(--fg2);border-bottom:2px solid transparent;margin-bottom:-1px;transition:color .15s,border-color .15s;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .tab.active{color:var(--accent);border-color:var(--accent)}
   .tab:hover:not(.active){color:var(--fg)}
-  .tab-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--red);margin-left:6px;vertical-align:middle}
+  .tab-dot{display:inline-block;min-width:1.35em;padding:1px 5px;border-radius:999px;background:var(--accent,#89b4fa);color:var(--on-accent,#1e1e2e);margin-inline-start:6px;vertical-align:middle;font-size:.72rem;font-weight:700;text-align:center}
+  .tab-dot.important{background:#9a3412;color:#fff}
   .tab-dot[hidden]{display:none}
   .subtabs{display:flex;flex-wrap:nowrap;gap:6px;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
   .subtabs::-webkit-scrollbar{display:none}
@@ -272,8 +273,9 @@ function renderRegForm() {
 
 let _activeTab = 'apps';
 let _feedView = null;     // the mounted Community feed, while that tab is open
-let _feedUnseen = 0;      // posts others shared since this account last looked
+let _feedUnseen = {count:0, important:false};
 let _feedPoll = null;
+let _feedCheck = 0;
 let _settingsSection = _params.get('section') === 'keys' ? 'keys' : 'appearance';
 
 function showDashboard(activeTab) {
@@ -281,12 +283,13 @@ function showDashboard(activeTab) {
   app.innerHTML = `
     <div class="tab-bar">
       <button class="tab${activeTab==='apps'?' active':''}" data-t="apps">${t('ah_pub_tab_apps')}</button>
-      <button class="tab${activeTab==='community'?' active':''}" data-t="community">${t('feed_tab')}<span class="tab-dot" id="feed-dot"${_feedUnseen && activeTab!=='community' ? '' : ' hidden'}></span></button>
+      <button class="tab${activeTab==='community'?' active':''}" data-t="community">${t('feed_tab')}<span class="tab-dot" id="feed-dot" hidden></span></button>
       <button class="tab${activeTab==='store'?' active':''}" data-t="store">${t('ah_pub_tab_store')}</button>
     </div>
     <div id="d-body" style="flex:1;overflow-y:auto"></div>`;
 
   window.MvmLayout && MvmLayout.refresh();
+  _setFeedDot(_feedUnseen);
   app.querySelectorAll('.tab').forEach(t => {
     t.onclick = () => {
       _markTab(t.dataset.t);
@@ -1217,27 +1220,37 @@ function _loadFeedJs() {
   });
 }
 
-function _setFeedDot(n) {
-  _feedUnseen = n;
+function _setFeedDot(summary) {
+  _feedUnseen = summary;
   const dot = app.querySelector('#feed-dot');
-  if (dot) dot.hidden = !n || _activeTab === 'community';
+  if (!dot) return;
+  dot.hidden = !summary.count;
+  dot.textContent = summary.count > 99 ? '99+' : summary.count;
+  dot.classList.toggle('important', summary.important);
+  dot.setAttribute('aria-label', summary.important ? t('feed_card_important') + ' · ' + dot.textContent : dot.textContent);
 }
 
 async function _checkFeed() {
   if (!_token || document.hidden) return;
+  const token = _token;
+  const request = ++_feedCheck;
   try {
-    const r = await fetch(BASE + '/feed/unseen', { headers: { 'X-Pub-Token': _token } });
+    const r = await fetch(BASE + '/feed/unseen', { headers: { 'X-Pub-Token': token } });
     if (!r.ok) return;
-    const n = (await r.json()).count || 0;
-    if (_activeTab === 'community' && _feedView) _feedView.notifyNew(n);
-    else _setFeedDot(n);
+    const summary = await r.json();
+    if (token !== _token || request !== _feedCheck) return;
+    _setFeedDot(summary);
+    if (_activeTab === 'community' && _feedView) {
+      _feedView.notifyNew(summary.count);
+      _feedView.refreshCards();
+    }
   } catch (_) {}
 }
 
 function _startFeedPoll() {
   if (_feedPoll) return;
   _checkFeed();
-  _feedPoll = setInterval(_checkFeed, 60000);
+  _feedPoll = setInterval(_checkFeed, 30000);
   document.addEventListener('visibilitychange', _checkFeed);
 }
 
@@ -1245,7 +1258,7 @@ async function renderCommunity(c) {
   c.innerHTML = '<div class="section"></div>';
   try { await _loadFeedJs(); } catch (_) { return; }
   if (_activeTab !== 'community' || !c.isConnected) return;
-  _feedView = MvmFeed.mount(c.firstElementChild, { me: _me, onSeen: () => _setFeedDot(0) });
+  _feedView = MvmFeed.mount(c.firstElementChild, { me: _me, onSeen: _checkFeed });
 }
 
 // ── Invitations tab ─────────────────────────────────────────────

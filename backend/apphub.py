@@ -900,6 +900,7 @@ def credit_service_catalog() -> list:
             items.append({"app_id": app_id, "app_name": app_name, "app_name_i18n": manifest.get("name_i18n"),
                 "app_icon": str(manifest.get("icon") or "🧩"), "feature_id": feature_id,
                 "name": str(feature.get("name") or feature_id.replace("_", " ").title()),
+                "name_i18n": feature.get("name_i18n"),
                 "description": str(feature.get("description") or ""), "unit": str(feature.get("unit") or "use")})
     return sorted(items, key=lambda item: (item["app_name"].lower(), item["name"].lower()))
 

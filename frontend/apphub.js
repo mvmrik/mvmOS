@@ -125,6 +125,7 @@ const AppHub = (() => {
   // ── Window ─────────────────────────────────────────────────────
 
   function openWindow(startTab) {
+    let dispose;
     Desktop.createWindow({
       id:     'apphub',
       title:  '🧩 Apps Hub',
@@ -132,14 +133,17 @@ const AppHub = (() => {
       height: 600,
       onMount(body) {
         body.style.cssText = 'padding:0;display:flex;flex-direction:column;height:100%;overflow:hidden';
-        _mount(body, startTab || 'community');
+        dispose = _mount(body, startTab || 'community');
       },
+      onClose() { dispose?.(); },
     });
   }
 
   function _mount(body, startTab) {
     let _pubUser  = null;
     let _activeTab = startTab;
+    let _feedSummary = {count:0, important:false};
+    let _feedClosed = false;
 
     const t = window.t || (k => k);
     const tabs = [
@@ -188,7 +192,7 @@ const AppHub = (() => {
         b.onclick = () => setTab(b.dataset.t);
       });
       const c = body.querySelector('#ah-body');
-      if (_feedView && id !== 'community') { _feedView.destroy(); _feedView = null; }
+      if (_feedView) { _feedView.destroy(); _feedView = null; }
       if (id === 'community') renderCommunity(c);
       else if (id === 'account') renderAccount(c);
       else if (id === 'favourites') renderFavourites(c);
@@ -197,6 +201,8 @@ const AppHub = (() => {
       else if (id === 'app-apis') renderAppApis(c);
       else if (id === 'keys') renderKeys(c);
       else if (id === 'users') renderUsers(c);
+      paintFeedBadge();
+      checkFeed();
     }
 
     body.querySelectorAll('.ah-group').forEach(b => {
@@ -209,6 +215,40 @@ const AppHub = (() => {
     // ── Community tab ──────────────────────────────────────────
     // The same wall as on the public Apps Hub page; the feed itself is feed.js.
     let _feedView = null;
+    let feedCheck = 0;
+    function paintFeedBadge() {
+      body.querySelectorAll('.ah-feed-badge').forEach(badge => badge.remove());
+      if (!_feedSummary.count) return;
+      const tab = body.querySelector('.ah-tab[data-t="community"]') || body.querySelector('.ah-group[data-t="profile"]');
+      if (!tab) return;
+      const badge = document.createElement('span');
+      badge.className = 'ah-feed-badge';
+      badge.textContent = _feedSummary.count > 99 ? '99+' : _feedSummary.count;
+      badge.style.cssText = 'display:inline-block;margin-inline-start:6px;padding:1px 5px;border-radius:999px;font-size:.72rem;font-weight:700';
+      badge.style.background = _feedSummary.important ? '#9a3412' : 'var(--accent,#89b4fa)';
+      badge.style.color = _feedSummary.important ? '#fff' : 'var(--on-accent,#1e1e2e)';
+      badge.setAttribute('aria-label', _feedSummary.important ? t('feed_card_important') + ' · ' + badge.textContent : badge.textContent);
+      tab.appendChild(badge);
+    }
+    async function checkFeed() {
+      const token = getToken();
+      const request = ++feedCheck;
+      if (!token) {
+        _feedSummary = {count:0, important:false};
+        paintFeedBadge();
+        return;
+      }
+      try {
+        const r = await fetch('/api/pub/apphub/feed/unseen', {headers:{'X-Pub-Token':token}});
+        if (!r.ok) return;
+        const summary = await r.json();
+        if (_feedClosed || request !== feedCheck || token !== getToken()) return;
+        _feedSummary = summary;
+        paintFeedBadge();
+        _feedView?.notifyNew(summary.count);
+        _feedView?.refreshCards();
+      } catch (_) {}
+    }
     function _loadFeedJs() {
       if (window.MvmFeed) return Promise.resolve();
       return new Promise((resolve, reject) => {
@@ -228,7 +268,8 @@ const AppHub = (() => {
       try { await _loadFeedJs(); } catch (_) { return; }
       if (_activeTab !== 'community' || !c.isConnected) return;
       c.innerHTML = '<div style="padding:14px"></div>';
-      _feedView = MvmFeed.mount(c.firstElementChild, { me: _pubUser });
+      _feedView?.destroy();
+      _feedView = MvmFeed.mount(c.firstElementChild, { me: _pubUser, openInNewWindow: true, onSeen: checkFeed });
     }
 
     // ── Account tab ────────────────────────────────────────────
@@ -984,7 +1025,7 @@ const AppHub = (() => {
           </summary>
           <div style="padding:0 14px">
             ${app.services.map(s => `<div style="display:flex;gap:12px;align-items:center;padding:13px 0;border-bottom:1px solid var(--border)">
-              <div style="flex:1;min-width:0"><div style="font-weight:650;font-size:.87rem">${esc(s.name)}</div>${s.description ? `<div style="font-size:.76rem;color:var(--text-dim);margin-top:3px">${esc(s.description)}</div>` : ''}</div>
+              <div style="flex:1;min-width:0"><div style="font-weight:650;font-size:.87rem">${esc(mvmOS.appName(s))}</div>${s.description ? `<div style="font-size:.76rem;color:var(--text-dim);margin-top:3px">${esc(s.description)}</div>` : ''}</div>
               <label style="display:flex;align-items:center;gap:6px;white-space:nowrap;font-size:.78rem;color:var(--text-dim)">
                 <input class="ah-service-price" data-app="${esc(s.app_id)}" data-feature="${esc(s.feature_id)}" type="number" min="0" max="1000000" step="1" value="${s.saved_price}" ${data.premium ? '' : 'disabled'} style="width:70px;background:var(--surface1);border:1px solid var(--border);border-radius:6px;padding:6px;color:inherit"> ${t('ah_credits_unit')}
               </label>
@@ -1131,6 +1172,18 @@ const AppHub = (() => {
     }
 
     setTab(_activeTab);
+    const feedPoll = setInterval(checkFeed, 30000);
+    window.addEventListener('apphub_login', checkFeed);
+    window.addEventListener('apphub_logout', checkFeed);
+    document.addEventListener('visibilitychange', checkFeed);
+    return () => {
+      _feedClosed = true;
+      _feedView?.destroy();
+      clearInterval(feedPoll);
+      window.removeEventListener('apphub_login', checkFeed);
+      window.removeEventListener('apphub_logout', checkFeed);
+      document.removeEventListener('visibilitychange', checkFeed);
+    };
   }
 
 

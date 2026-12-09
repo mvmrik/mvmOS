@@ -6,12 +6,8 @@ few chosen people. A post is free text (links and YouTube addresses are
 recognised by the page), up to a few photos, or a repost of someone's public
 post, and others can like, comment on and repost it.
 
-Apps take no part in it. The only bridge is generic: when an app's own public
-page makes a successful write to its own /pub/<app>/ routes, the response is
-marked with the name of the handler that did it (X-Mvm-Action). layout.js
-keeps the latest such actions in the visitor's own browser and offers them for
-sharing, with the values the app itself sent and returned as suggestions. No
-app is named anywhere here and none has to be written for it.
+Installed applications can also publish private cards for individual profiles.
+Cards share the timeline with posts and delegate their actions to the app.
 """
 import json, os, re, secrets
 from datetime import datetime, timezone
@@ -19,8 +15,9 @@ from typing import List, Optional
 
 from fastapi import APIRouter, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+from . import community_cards
 from .apphub import PUB_COOKIE, _db, get_pub_session, get_users_by_ids, search_users
 from .notifications import notify_hub_user
 
@@ -86,6 +83,7 @@ def init_db() -> None:
                 UNIQUE (user_id, app_id, name)
             );
         """)
+        community_cards.init_db(conn)
         conn.commit()
         kept = set()
         for row in conn.execute("SELECT media FROM feed_posts WHERE media IS NOT NULL"):
@@ -221,6 +219,82 @@ async def get_post(post_id: int, x_pub_token: Optional[str] = Header(default=Non
         return JSONResponse(_serialize(conn, [row], me)[0])
 
 
+@router.get("/stream")
+async def list_stream(cursor: str = "", limit: int = 20, x_pub_token: Optional[str] = Header(default=None)):
+    me = _user(x_pub_token)
+    uid = me["id"]
+    community_cards.reconcile(uid)
+    limit = max(1, min(limit, 50))
+    args = {"me": uid, "limit": limit + 1}
+    boundary = ""
+    if cursor:
+        try:
+            pinned, created_at, card, ident = cursor.split("|")
+            args.update(pinned=int(pinned), created_at=created_at, card=int(card), ident=int(ident))
+            if pinned not in ("0", "1") or card not in ("0", "1") or not 0 < args["ident"] < 2**63:
+                raise ValueError
+        except ValueError:
+            raise HTTPException(400) from None
+        boundary = "WHERE (pinned, created_at, card, id) < (:pinned, :created_at, :card, :ident)"
+    with _db() as conn:
+        conn.execute("BEGIN")
+        rows = conn.execute(f"""
+            WITH entries AS (
+                SELECT p.id, p.created_at, 0 AS pinned, 0 AS card FROM feed_posts p WHERE {_VISIBLE}
+                UNION ALL
+                SELECT id, COALESCE(sort_at, created_at), (state='pending' AND important=1), 1
+                FROM feed_cards WHERE recipient_id=:me
+            )
+            SELECT * FROM entries {boundary}
+            ORDER BY pinned DESC, created_at DESC, card DESC, id DESC LIMIT :limit
+        """, args).fetchall()
+        page = rows[:limit]
+        posts = _stream_rows(conn, "feed_posts", [row["id"] for row in page if not row["card"]])
+        cards = _stream_rows(conn, "feed_cards", [row["id"] for row in page if row["card"]])
+        posts_by_id = {post["id"]: post for post in _serialize(conn, posts, me)}
+        authors = _profiles({row["author_id"] for row in cards if row["author_id"]})
+        cards_by_id = {row["id"]: community_cards.serialize(row, authors.get(row["author_id"])) for row in cards}
+    items = [(cards_by_id if row["card"] else posts_by_id)[row["id"]] for row in page]
+    next_cursor = "|".join(str(page[-1][key]) for key in ("pinned", "created_at", "card", "id")) if len(rows) > limit else None
+    return {"items": items, "cursor": next_cursor}
+
+
+def _stream_rows(conn, table, ids):
+    if not ids:
+        return []
+    return conn.execute(f"SELECT * FROM {table} WHERE id IN ({','.join('?' for _ in ids)})", ids).fetchall()
+
+
+@router.get("/cards/status")
+async def card_status(ids: str = "", x_pub_token: Optional[str] = Header(default=None)):
+    uid = _user(x_pub_token)["id"]
+    try:
+        wanted = [int(value) for value in ids.split(",")[:50] if value]
+        if any(value < 1 or value >= 2**63 for value in wanted):
+            raise ValueError
+    except ValueError:
+        raise HTTPException(400) from None
+    if not wanted:
+        return {}
+    community_cards.reconcile(uid)
+    with _db() as conn:
+        rows = conn.execute(f"""
+            SELECT id, state, important, sort_at FROM feed_cards WHERE recipient_id=?
+            AND id IN ({','.join('?' for _ in wanted)})
+        """, [uid, *wanted]).fetchall()
+    return {row["id"]: {"state": row["state"], "sort_at": row["sort_at"],
+                        "important": row["state"] == "pending" and bool(row["important"])}
+            for row in rows}
+
+
+@router.post("/cards/{card_id}/action")
+async def card_action(card_id: int, body: community_cards.CardActionBody,
+                      x_pub_token: Optional[str] = Header(default=None)):
+    if not 0 < card_id < 2**63:
+        raise HTTPException(404)
+    return await community_cards.act(card_id, _user(x_pub_token)["id"], body)
+
+
 def _seen(conn, uid: str) -> int:
     row = conn.execute("SELECT value FROM user_prefs WHERE user_id = ? AND key = 'feed_seen'",
                        (uid,)).fetchone()
@@ -233,26 +307,35 @@ def _seen(conn, uid: str) -> int:
 @router.get("/unseen")
 async def unseen(x_pub_token: Optional[str] = Header(default=None)):
     me = _user(x_pub_token)
+    community_cards.reconcile(me["id"])
     with _db() as conn:
         seen = _seen(conn, me["id"])
         n = conn.execute(f"SELECT COUNT(*) FROM (SELECT 1 FROM feed_posts p WHERE p.id > :seen "
                          f"AND p.author_id != :me AND {_VISIBLE} LIMIT 100)",
                          {"seen": seen, "me": me["id"]}).fetchone()[0]
-    return JSONResponse({"count": n})
+        cards, important = conn.execute("""
+            SELECT COUNT(*), COALESCE(MAX(important),0) FROM feed_cards
+            WHERE recipient_id=? AND seen=0 AND state='pending'
+        """, (me["id"],)).fetchone()
+    return JSONResponse({"count": min(n + cards, 100), "important": bool(important)})
 
 
 class SeenBody(BaseModel):
-    id: int
+    id: int = Field(default=0, ge=0, lt=2**63)
+    cards: list[int] = Field(default_factory=list, max_length=50)
 
 
 @router.post("/seen")
 async def mark_seen(body: SeenBody, x_pub_token: Optional[str] = Header(default=None)):
     me = _user(x_pub_token)
+    if any(value < 1 or value >= 2**63 for value in body.cards):
+        raise HTTPException(400)
     with _db() as conn:
         if body.id > _seen(conn, me["id"]):
             conn.execute("INSERT OR REPLACE INTO user_prefs(user_id, key, value) VALUES (?, 'feed_seen', ?)",
                          (me["id"], str(body.id)))
-            conn.commit()
+        conn.executemany("UPDATE feed_cards SET seen=1 WHERE id=? AND recipient_id=? AND seen=0",
+                         ((card_id, me["id"]) for card_id in body.cards))
     return JSONResponse({"ok": True})
 
 
@@ -596,6 +679,7 @@ async def mark_actions(request, call_next):
             endpoint = request.scope.get("endpoint")
             if (endpoint is not None and app_id not in ("apphub", "automations", "clipboard")
                     and getattr(endpoint, "__module__", "") == f"app_public_{app_id}"
+                    and not getattr(endpoint, "_mvm_private_action", False)
                     and _shareable(endpoint.__name__)):
                 response.headers["X-Mvm-Action"] = endpoint.__name__
     except Exception:
