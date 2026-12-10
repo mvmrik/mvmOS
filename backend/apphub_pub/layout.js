@@ -282,7 +282,7 @@
       if (_appI18n[id]) return;
       _appI18n[id] = true;
       var s = document.createElement('script');
-      s.src = '/apps/' + encodeURIComponent(id) + '/i18n.js';
+      s.src = window.asset('/apps/' + encodeURIComponent(id) + '/i18n.js');
       s.onload = function () { renderBell(); };
       s.onerror = function () {};
       document.head.appendChild(s);

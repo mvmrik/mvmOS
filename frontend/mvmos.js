@@ -950,7 +950,7 @@ var mvmOS = (() => {
       if (!missing || !id || !/^[a-z0-9][a-z0-9_-]*$/.test(id) || _notifI18nLoaded.has(id)) return;
       _notifI18nLoaded.add(id);
       const s = document.createElement('script');
-      s.src = `/apps/${encodeURIComponent(id)}/i18n.js`;
+      s.src = window.asset(`/apps/${encodeURIComponent(id)}/i18n.js`);
       s.onload = () => _renderNotifPanel();
       s.onerror = () => {};
       document.head.appendChild(s);
