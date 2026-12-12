@@ -1047,6 +1047,25 @@ var mvmOS = (() => {
       panel.classList.remove('open');
       Notifications.openWindow();
     });
+    // Opening a notification reads it: the whole row is clickable, and runs
+    // its action too when it has one.
+    panel.querySelectorAll('.notif-item').forEach(el => {
+      el.style.cursor = 'pointer';
+      el.addEventListener('click', async () => {
+        const id = parseInt(el.dataset.id);
+        const n = _notifs.find(x => x.id === id);
+        if (!n) return;
+        if (!n.is_read) {
+          await fetch(`/api/notifications/${id}/read`, { method: 'POST', headers: _pubHeaders() });
+          n.is_read = 1;
+        }
+        if (_hasNotifAction(n.id, n.action_app, n.link)) {
+          panel.classList.remove('open');
+          _runNotifAction(n.id, n.action_app, n.link);
+        }
+        _renderNotifPanel();
+      });
+    });
     panel.querySelectorAll('[data-notif-action]').forEach(el => {
       el.addEventListener('click', async e => {
         e.stopPropagation();

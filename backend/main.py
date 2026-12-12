@@ -367,6 +367,10 @@ async def auth_middleware(request: Request, call_next):
     if path in public or path.startswith("/api/scheduler/") or path.startswith("/api/platform/") or path.startswith("/static") or path.startswith("/pub/") or path.startswith("/api/pub/") or path.endswith((".js", ".css", ".ico", ".png", ".svg", ".webp", ".jpg", ".jpeg", ".woff", ".woff2", ".webmanifest")) or "/public/" in path or path.endswith("/public"):
         return await call_next(request)
 
+    # Public app pages also import ES modules from the app static mount.
+    if path.startswith("/apps/") and path.endswith(".mjs"):
+        return await call_next(request)
+
     # Generic opt-out for app-backend routes that are already protected by
     # their own secret (e.g. webhook callbacks from a third-party server that
     # can never carry an mvmOS session cookie). See app_backends.py.

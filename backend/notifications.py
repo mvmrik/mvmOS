@@ -109,6 +109,26 @@ def notify(app_id: str, *, to: str, title: str = "", body: str = "", sender: str
     )
 
 
+def resolve(app_id: str, refs) -> None:
+    """Mark every notification an app created for these refs as read, for all
+    recipients. Call it when the thing the notification is about has been dealt
+    with somewhere else (a dose recorded in the app or from a Community card),
+    so the bell clears by itself. Community cards do this automatically when an
+    app uses the same key as the notification `ref`. Never raises."""
+    refs = [str(r) for r in (refs or []) if r is not None]
+    if not refs:
+        return
+    try:
+        with get_conn() as conn:
+            conn.executemany(
+                "UPDATE notifications SET is_read = 1 WHERE source = ? AND ref = ? AND is_read = 0",
+                [(app_id, r) for r in refs],
+            )
+            conn.commit()
+    except Exception as e:
+        print(f"[notifications] resolve failed: {e}")
+
+
 def notify_hub_user(app_id: str, *, user_id: str, **kwargs):
     """notify() addressed by Apps Hub user id, which is the identifier an app
     actually stores. Returns None when there is no such profile — a recipient

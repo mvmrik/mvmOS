@@ -140,6 +140,15 @@ def finish(app_id: str, keys, state: Status = "cancelled"):
             UPDATE feed_cards SET state=?, claim=NULL, claim_until=NULL
             WHERE app_id=? AND app_key=? AND state='pending'
         """, ((state, app_id, key) for key in keys))
+    _resolve_notifications(app_id, keys)
+
+
+def _resolve_notifications(app_id, keys):
+    """A card and a bell notification about the same event share the app's key
+    as their ref; once the card is settled the notification is read too."""
+    module = sys.modules.get("backend.notifications")
+    if module:
+        module.resolve(app_id, keys)
 
 
 def _hook(app_id, name):
@@ -273,6 +282,8 @@ async def act(card_id, user_id, body):
             if not changed:
                 current = conn.execute("SELECT state FROM feed_cards WHERE id=?", (card_id,)).fetchone()
                 return {"state": current["state"] if current else "cancelled"}
+        if state != "pending":
+            _resolve_notifications(row["app_id"], [row["app_key"]])
         return {"state": state, "url": destination}
     except HTTPException as exc:
         # Keep app errors private; the Community UI can retry.
