@@ -1309,6 +1309,7 @@
                 + renderAvatar(a, 22) + '<span class="mvm-menu-name">' + esc(a.display_name || a.username) + '</span></button>';
             }).join('')
           + '<button class="mvm-menu-item mvm-menu-add" type="button">＋ ' + esc(tt('ah_pub_add_account', 'Sign in to another profile')) + '</button>'
+          + '<a class="mvm-menu-item" href="/pub/apphub/?tab=device-login" data-tab="device-login">🔑 ' + esc(tt('ah_device_menu', 'Sign in on another device')) + '</a>'
           + (hasCredits ? '<a class="mvm-menu-item" href="/pub/apphub/?tab=credits" data-tab="credits">🪙 ' + esc(creditsText) + '</a>' : '')
           + '<a class="mvm-menu-item" href="/pub/apphub/?tab=profile" data-tab="profile">👤 ' + esc(tt('ah_pub_tab_profile', 'Profile')) + '</a>'
           + '<a class="mvm-menu-item" href="/pub/apphub/?tab=favourites" data-tab="favourites">⭐ ' + esc(tt('ah_pub_tab_favourites', 'Favorites')) + '</a>'

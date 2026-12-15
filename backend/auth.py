@@ -61,22 +61,28 @@ def _generate_totp_secret() -> str:
     return base64.b32encode(secrets.token_bytes(20)).decode()
 
 
-def _verify_totp(secret: str, code: str) -> bool:
+def _totp_step(secret: str, code: str) -> int | None:
     try:
         key = base64.b32decode(secret.upper().replace(' ', ''))
         now = int(time.time()) // 30
         code = code.strip().replace(' ', '')
+        if len(code) != 6 or not code.isascii() or not code.isdigit():
+            return None
         for offset in (-1, 0, 1):
             step = now + offset
             msg = struct.pack('>Q', step)
             h = hmac.new(key, msg, hashlib.sha1).digest()
             off = h[19] & 0xf
             n = struct.unpack('>I', h[off:off+4])[0] & 0x7fffffff
-            if str(n % 1_000_000).zfill(6) == code:
-                return True
-        return False
+            if hmac.compare_digest(str(n % 1_000_000).zfill(6), code):
+                return step
     except Exception:
-        return False
+        pass
+    return None
+
+
+def _verify_totp(secret: str, code: str) -> bool:
+    return _totp_step(secret, code) is not None
 
 
 # pending TOTP logins: pending_token -> {username, expires}

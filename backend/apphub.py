@@ -44,13 +44,16 @@ boundary even after apps are sandboxed into separate processes down the line.
 
 from contextvars import ContextVar
 
-import asyncio, contextlib, hashlib, inspect, json, os, secrets, sqlite3, sys, uuid
+import asyncio, base64, contextlib, hashlib, inspect, json, os, secrets, sqlite3, subprocess, sys, time, uuid
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from fastapi import APIRouter, Depends, HTTPException, Header
+from fastapi import APIRouter, Depends, HTTPException, Header, Request
 from fastapi.responses import JSONResponse, FileResponse, HTMLResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional
+from urllib.parse import quote
+
+from .auth import _generate_totp_secret, _totp_step
 
 get_current_session = sys.modules["backend.auth"].get_current_session
 
@@ -61,6 +64,10 @@ def icon_image(app_id, manifest):
     return _icon_image(app_id, manifest)
 
 TOKEN_DAYS = 30
+_TOTP_LOGIN_SECONDS = 300
+_TOTP_SETUP_SECONDS = 600
+_TOTP_MAX_ATTEMPTS = 5
+_DEVICE_LOGIN_SECONDS = 120
 
 _DB_PATH = os.path.join(os.path.dirname(__file__), "apphub_data", "data.db")
 
@@ -150,7 +157,37 @@ def _init_db():
                 token      TEXT PRIMARY KEY,
                 user_id    TEXT NOT NULL REFERENCES public_users(id) ON DELETE CASCADE,
                 created_at TEXT NOT NULL,
-                expires_at TEXT NOT NULL
+                expires_at TEXT NOT NULL,
+                totp_verified INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS pub_device_logins (
+                poll_hash TEXT PRIMARY KEY,
+                code TEXT UNIQUE NOT NULL,
+                expires_at REAL NOT NULL,
+                approved_by TEXT REFERENCES pub_tokens(token) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS pub_device_login_limits (
+                scope TEXT PRIMARY KEY,
+                attempts INTEGER NOT NULL,
+                expires_at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS pub_totp (
+                user_id TEXT PRIMARY KEY REFERENCES public_users(id) ON DELETE CASCADE,
+                secret TEXT NOT NULL,
+                last_step INTEGER NOT NULL,
+                failed_attempts INTEGER NOT NULL DEFAULT 0,
+                retry_until REAL NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS pub_totp_setup (
+                token TEXT PRIMARY KEY REFERENCES pub_tokens(token) ON DELETE CASCADE,
+                secret TEXT NOT NULL,
+                expires_at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS pub_totp_logins (
+                challenge_hash TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES pub_totp(user_id) ON DELETE CASCADE,
+                password_version TEXT NOT NULL,
+                expires_at REAL NOT NULL
             );
             CREATE TABLE IF NOT EXISTS public_apps (
                 app_id     TEXT PRIMARY KEY,
@@ -217,6 +254,8 @@ def _init_db():
         # invitations. Invitations made before this have only the hash.
         if "token" not in {r[1] for r in conn.execute("PRAGMA table_info(invitations)")}:
             conn.execute("ALTER TABLE invitations ADD COLUMN token TEXT")
+        if "totp_verified" not in {r[1] for r in conn.execute("PRAGMA table_info(pub_tokens)")}:
+            conn.execute("ALTER TABLE pub_tokens ADD COLUMN totp_verified INTEGER NOT NULL DEFAULT 0")
         conn.commit()
 
 
@@ -651,15 +690,18 @@ def remove_favourite(user_id: str, favourite_id: str) -> None:
 
 def issue_pub_token(user_id: str) -> str:
     """Issue a new token for user_id. Returns the token string."""
+    with _db() as conn:
+        return _insert_pub_token(conn, user_id)
+
+
+def _insert_pub_token(conn, user_id: str, *, totp_verified: bool = False) -> str:
     token = secrets.token_urlsafe(32)
     now   = datetime.now(timezone.utc)
     exp   = (now + timedelta(days=TOKEN_DAYS)).isoformat()
-    with _db() as conn:
-        conn.execute(
-            "INSERT INTO pub_tokens(token,user_id,created_at,expires_at) VALUES(?,?,?,?)",
-            (token, user_id, now.isoformat(), exp)
-        )
-        conn.commit()
+    conn.execute(
+        "INSERT INTO pub_tokens(token,user_id,created_at,expires_at,totp_verified) VALUES(?,?,?,?,?)",
+        (token, user_id, now.isoformat(), exp, totp_verified)
+    )
     return token
 
 
@@ -1008,19 +1050,290 @@ class LoginBody(BaseModel):
 
 
 @_pub.post("/login")
-async def login(body: LoginBody):
+def login(body: LoginBody):
     with _db() as conn:
         row = conn.execute("SELECT * FROM public_users WHERE username=?",
                            (body.username.strip().lower(),)).fetchone()
     if not row or not row["password_hash"] or not _verify_pw(row["password_hash"], body.password):
         raise HTTPException(401, detail="Invalid username or password")
-    token = issue_pub_token(row["id"])
-    return _with_pub_cookie(JSONResponse({"token": token, "user": {
+    with _db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        current = conn.execute("SELECT * FROM public_users WHERE id=?", (row["id"],)).fetchone()
+        if not current or current["password_hash"] != row["password_hash"]:
+            raise HTTPException(401, detail="Invalid username or password")
+        if _pub_totp(conn, row["id"]):
+            now = time.time()
+            challenge = secrets.token_urlsafe(32)
+            conn.execute("DELETE FROM pub_totp_logins WHERE expires_at<=?", (now,))
+            conn.execute(
+                "INSERT INTO pub_totp_logins VALUES(?,?,?,?)",
+                (_auth_digest(challenge), row["id"], _auth_digest(row["password_hash"]),
+                 now + _TOTP_LOGIN_SECONDS),
+            )
+            return _auth_json({"totp_required": True, "pending_token": challenge}, status_code=202)
+        token = _insert_pub_token(conn, row["id"])
+    return _pub_login_response(current, token)
+
+
+def _auth_digest(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def _auth_json(data: dict, status_code: int = 200) -> JSONResponse:
+    return JSONResponse(data, status_code=status_code, headers={"Cache-Control": "no-store"})
+
+
+def _pub_login_response(row, token: str):
+    return _with_pub_cookie(_auth_json({"token": token, "user": {
         "id": row["id"], "username": row["username"],
         "display_name": row["display_name"], "avatar_color": row["avatar_color"],
         "avatar_data": row["avatar_data"], "avatar_svg": row["avatar_svg"],
         "theme": row["theme"], "font_size": row["font_size"], "language": row["language"],
     }}), token)
+
+
+def _pub_totp(conn, user_id: str):
+    return conn.execute("SELECT * FROM pub_totp WHERE user_id=?", (user_id,)).fetchone()
+
+
+def _verify_pub_totp(conn, state, code: str) -> str | None:
+    """Consume one code or count a failure across all challenges for this profile."""
+    now = time.time()
+    attempts = state["failed_attempts"] if state["retry_until"] > now else 0
+    if attempts >= _TOTP_MAX_ATTEMPTS:
+        return "totp_rate_limited"
+    step = _totp_step(state["secret"], code)
+    if step is None or step <= state["last_step"]:
+        until = state["retry_until"] if attempts else now + _TOTP_LOGIN_SECONDS
+        conn.execute("UPDATE pub_totp SET failed_attempts=?, retry_until=? WHERE user_id=?",
+                     (attempts + 1, until, state["user_id"]))
+        return "totp_invalid_code"
+    conn.execute("UPDATE pub_totp SET last_step=?, failed_attempts=0, retry_until=0 WHERE user_id=?",
+                 (step, state["user_id"]))
+    return None
+
+
+class TotpLoginBody(BaseModel):
+    pending_token: str
+    code: str
+
+
+@_pub.post("/login/totp")
+def login_totp(body: TotpLoginBody):
+    digest = _auth_digest(body.pending_token)
+    with _db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        pending = conn.execute("SELECT * FROM pub_totp_logins WHERE challenge_hash=?",
+                               (digest,)).fetchone()
+        if not pending or pending["expires_at"] <= time.time():
+            return _auth_json({"detail": "totp_expired"}, status_code=401)
+        row = conn.execute("SELECT * FROM public_users WHERE id=?", (pending["user_id"],)).fetchone()
+        if not row["password_hash"] or _auth_digest(row["password_hash"]) != pending["password_version"]:
+            conn.execute("DELETE FROM pub_totp_logins WHERE challenge_hash=?", (digest,))
+            return _auth_json({"detail": "totp_expired"}, status_code=401)
+        error = _verify_pub_totp(conn, _pub_totp(conn, row["id"]), body.code)
+        if error:
+            return _auth_json({"detail": error}, status_code=429 if error == "totp_rate_limited" else 401)
+        conn.execute("DELETE FROM pub_totp_logins WHERE challenge_hash=?", (digest,))
+        token = _insert_pub_token(conn, row["id"], totp_verified=True)
+    return _pub_login_response(row, token)
+
+
+def _totp_session_user(conn, token: str | None):
+    user = conn.execute(
+        "SELECT u.id,u.username,u.password_hash,t.totp_verified FROM public_users u "
+        "JOIN pub_tokens t ON t.user_id=u.id WHERE t.token=? AND t.expires_at>?",
+        (token, datetime.now(timezone.utc).isoformat()),
+    ).fetchone()
+    if not user:
+        raise HTTPException(401)
+    return user
+
+
+@_pub.get("/me/totp")
+def pub_totp_status(x_pub_token: Optional[str] = Header(default=None)):
+    with _db() as conn:
+        u = _totp_session_user(conn, x_pub_token)
+        return _auth_json({"enabled": bool(_pub_totp(conn, u["id"]))})
+
+
+@_pub.post("/me/totp/setup")
+def pub_totp_setup(x_pub_token: Optional[str] = Header(default=None)):
+    with _db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        u = _totp_session_user(conn, x_pub_token)
+        if _pub_totp(conn, u["id"]):
+            raise HTTPException(409, detail="totp_state_changed")
+        secret = _generate_totp_secret()
+        now = time.time()
+        conn.execute("DELETE FROM pub_totp_setup WHERE expires_at<=?", (now,))
+        conn.execute("INSERT OR REPLACE INTO pub_totp_setup VALUES(?,?,?)",
+                     (x_pub_token, secret, now + _TOTP_SETUP_SECONDS))
+    label = quote("Apps Hub:" + u["username"], safe="")
+    uri = f"otpauth://totp/{label}?secret={secret}&issuer=Apps%20Hub"
+    try:
+        png = subprocess.run(
+            ["qrencode", "-t", "PNG", "-o", "-", "-s", "4"],
+            input=uri.encode(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            check=True, timeout=3,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        png = None
+    return _auth_json({"secret": secret, "qr_png": base64.b64encode(png).decode() if png else None})
+
+
+class TotpSettingsBody(BaseModel):
+    password: str
+    code: str
+
+
+@_pub.post("/me/totp/confirm")
+def pub_totp_confirm(body: TotpSettingsBody, x_pub_token: Optional[str] = Header(default=None)):
+    return _change_pub_totp(body, x_pub_token, enable=True)
+
+
+@_pub.post("/me/totp/disable")
+def pub_totp_disable(body: TotpSettingsBody, x_pub_token: Optional[str] = Header(default=None)):
+    return _change_pub_totp(body, x_pub_token, enable=False)
+
+
+def _change_pub_totp(body: TotpSettingsBody, token: str | None, *, enable: bool):
+    with _db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        u = _totp_session_user(conn, token)
+        state = _pub_totp(conn, u["id"])
+        if bool(state) == enable:
+            raise HTTPException(409, detail="totp_state_changed")
+        if not u["password_hash"] or not _verify_pw(u["password_hash"], body.password):
+            raise HTTPException(401, detail="totp_invalid_password")
+        if enable:
+            pending = conn.execute("SELECT * FROM pub_totp_setup WHERE token=? AND expires_at>?",
+                                   (token, time.time())).fetchone()
+            if not pending:
+                raise HTTPException(409, detail="totp_setup_expired")
+            step = _totp_step(pending["secret"], body.code)
+            if step is None:
+                raise HTTPException(401, detail="totp_invalid_code")
+            conn.execute("INSERT INTO pub_totp(user_id,secret,last_step) VALUES(?,?,?)",
+                         (u["id"], pending["secret"], step))
+            conn.execute("DELETE FROM pub_totp_setup WHERE token=?", (token,))
+            conn.execute("DELETE FROM pub_tokens WHERE user_id=? AND token<>?", (u["id"], token))
+            conn.execute("UPDATE pub_tokens SET totp_verified=1 WHERE token=?", (token,))
+        else:
+            error = _verify_pub_totp(conn, state, body.code)
+            if error:
+                return _auth_json({"detail": error}, status_code=429 if error == "totp_rate_limited" else 401)
+            conn.execute("DELETE FROM pub_totp WHERE user_id=?", (u["id"],))
+            conn.execute("UPDATE pub_tokens SET totp_verified=0 WHERE user_id=?", (u["id"],))
+        conn.execute("DELETE FROM pub_device_logins WHERE approved_by IN "
+                     "(SELECT token FROM pub_tokens WHERE user_id=?)", (u["id"],))
+    return _auth_json({"enabled": enable})
+
+
+def _device_login_attempt(conn, scope: str, now: float, limit: int) -> bool:
+    return conn.execute(
+        "INSERT INTO pub_device_login_limits VALUES(?,1,?) "
+        "ON CONFLICT(scope) DO UPDATE SET attempts=attempts+1 WHERE attempts<?",
+        (scope, now + _DEVICE_LOGIN_SECONDS, limit),
+    ).rowcount == 1
+
+
+@_pub.post("/login/device")
+def start_device_login(request: Request):
+    now = time.time()
+    peer = request.client.host if request.client else ""
+    poll_token = secrets.token_urlsafe(32)
+    with _db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("DELETE FROM pub_device_logins WHERE expires_at<=?", (now,))
+        conn.execute("DELETE FROM pub_device_login_limits WHERE expires_at<=?", (now,))
+        if not (_device_login_attempt(conn, "start:" + peer, now, 12)
+                and _device_login_attempt(conn, "start:all", now, 500)):
+            return _auth_json({"detail": "device_retry"}, status_code=429)
+        for _ in range(5):
+            code = f"{secrets.randbelow(1_000_000):06d}"
+            inserted = conn.execute(
+                "INSERT INTO pub_device_logins(poll_hash,code,expires_at) VALUES(?,?,?) "
+                "ON CONFLICT(code) DO NOTHING",
+                (_auth_digest(poll_token), code, now + _DEVICE_LOGIN_SECONDS),
+            )
+            if inserted.rowcount:
+                return _auth_json({"code": code, "poll_token": poll_token, "expires_in": _DEVICE_LOGIN_SECONDS})
+    return _auth_json({"detail": "device_retry"}, status_code=503)
+
+
+class DeviceApproveBody(BaseModel):
+    code: str = Field(pattern=r"^[0-9]{6}$")
+    totp: str | None = Field(default=None, pattern=r"^[0-9]{6}$")
+
+
+@_pub.post("/me/device-login")
+def approve_device_login(body: DeviceApproveBody, request: Request,
+                         x_pub_token: Optional[str] = Header(default=None)):
+    now = time.time()
+    peer = request.client.host if request.client else ""
+    with _db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        user = _totp_session_user(conn, x_pub_token)
+        conn.execute("DELETE FROM pub_device_login_limits WHERE expires_at<=?", (now,))
+        if not (_device_login_attempt(conn, "approve:user:" + user["id"], now, 6)
+                and _device_login_attempt(conn, "approve:peer:" + peer, now, 24)
+                and _device_login_attempt(conn, "approve:all", now, 250)):
+            return _auth_json({"detail": "device_retry"}, status_code=429)
+        pending = conn.execute(
+            "SELECT poll_hash FROM pub_device_logins WHERE code=? AND expires_at>? AND approved_by IS NULL",
+            (body.code, now),
+        ).fetchone()
+        if not pending:
+            return _auth_json({"detail": "device_invalid_code"}, status_code=404)
+        state = _pub_totp(conn, user["id"])
+        if state and not user["totp_verified"]:
+            if not body.totp:
+                return _auth_json({"totp_required": True}, status_code=202)
+            error = _verify_pub_totp(conn, state, body.totp)
+            if error:
+                return _auth_json({"detail": error}, status_code=429 if error == "totp_rate_limited" else 401)
+            conn.execute("UPDATE pub_tokens SET totp_verified=1 WHERE token=?", (x_pub_token,))
+        conn.execute("UPDATE pub_device_logins SET approved_by=? WHERE poll_hash=?",
+                     (x_pub_token, pending["poll_hash"]))
+    return _auth_json({"approved": True})
+
+
+class DevicePollBody(BaseModel):
+    poll_token: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+
+
+@_pub.post("/login/device/cancel")
+def cancel_device_login(body: DevicePollBody):
+    with _db() as conn:
+        conn.execute("DELETE FROM pub_device_logins WHERE poll_hash=?", (_auth_digest(body.poll_token),))
+    return _auth_json({"cancelled": True})
+
+
+@_pub.post("/login/device/poll")
+def poll_device_login(body: DevicePollBody):
+    digest = _auth_digest(body.poll_token)
+    with _db() as conn:
+        pending = conn.execute(
+            "SELECT approved_by FROM pub_device_logins WHERE poll_hash=? AND expires_at>?",
+            (digest, time.time()),
+        ).fetchone()
+        if not pending:
+            return _auth_json({"detail": "device_expired"}, status_code=404)
+        if not pending["approved_by"]:
+            return _auth_json({"pending": True}, status_code=202)
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT u.*, t.totp_verified FROM pub_device_logins d "
+            "JOIN pub_tokens t ON t.token=d.approved_by JOIN public_users u ON u.id=t.user_id "
+            "WHERE d.poll_hash=? AND d.expires_at>? AND t.expires_at>?",
+            (digest, time.time(), datetime.now(timezone.utc).isoformat()),
+        ).fetchone()
+        if not row:
+            return _auth_json({"detail": "device_expired"}, status_code=404)
+        conn.execute("DELETE FROM pub_device_logins WHERE poll_hash=?", (digest,))
+        token = _insert_pub_token(conn, row["id"], totp_verified=bool(row["totp_verified"]))
+    return _pub_login_response(row, token)
 
 
 @_pub.get("/registration")

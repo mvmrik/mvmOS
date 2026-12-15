@@ -533,25 +533,6 @@ html, body {
   transition: background 0.12s, color 0.12s;
 }
 .wbtn-appsettings:hover { background: var(--surface2); color: var(--text); }
-.wbtn-pin {
-  margin-left: auto;
-  background: none;
-  border: none;
-  color: var(--text-dim);
-  cursor: pointer;
-  padding: 2px 4px;
-  border-radius: 4px;
-  line-height: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: background 0.12s, color 0.12s;
-}
-.wbtn-pin svg { display: block; }
-.wbtn-pin:hover { background: var(--surface2); color: var(--text); }
-.wbtn-pin.pinned { color: #ff5f57; }
-.wbtn-pin.pinned:hover { color: #ff5f57; }
-.wbtn-pin + .wbtn-appsettings { margin-left: 0; }
 .wbtn-profile {
   margin-left: auto;
   background: none;
@@ -568,7 +549,7 @@ html, body {
 }
 .wbtn-profile:hover { background: var(--surface2); }
 .wbtn-profile svg, .wbtn-profile > div { display: block; border-radius: 50%; }
-.wbtn-pin + .wbtn-profile, .wbtn-ontop + .wbtn-profile { margin-left: 0; }
+.wbtn-ontop + .wbtn-profile { margin-left: 0; }
 .win-profile-menu {
   position: fixed;
   z-index: 2147483000;
@@ -607,7 +588,7 @@ html, body {
 .wbtn-ontop svg { display: block; }
 .wbtn-ontop:hover { background: var(--surface2); color: var(--text); }
 .wbtn-ontop.active, .wbtn-ontop.active:hover { color: var(--accent); }
-.wbtn-ontop + .wbtn-pin { margin-left: 0; }
+.wbtn-ontop + .wbtn-appsettings { margin-left: 0; }
 
 .window-body {
   flex: 1;

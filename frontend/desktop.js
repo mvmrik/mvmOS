@@ -7,22 +7,28 @@ const Desktop = (() => {
 
   function isMobile() { return window.innerWidth < 768; }
 
-  // Per-window size/position pinning, kept in localStorage so it only applies
-  // to this device — never synced, never part of any app's own settings.
+  // Each window remembers its last size/position automatically, kept in
+  // localStorage so it only applies to this browser — never synced, never part
+  // of any app's own settings. (Entries keep the old `pinned` flag, so
+  // positions pinned by hand before this became automatic still apply.)
   function _readPinnedGeom(id) {
     try {
       const raw = JSON.parse(localStorage.getItem('mvmos_win_geom_' + id) || 'null');
       return raw && raw.pinned ? raw : null;
     } catch (e) { return null; }
   }
-  function _writePinnedGeom(id, el, pinned) {
+  function _clearPinnedGeom(id) {
+    try { localStorage.removeItem('mvmos_win_geom_' + id); } catch (e) {}
+  }
+  function _writePinnedGeom(id, el) {
+    if (el.dataset.maximized) return;
     try {
       // Read actual pixel geometry rather than el.style, which can hold
       // non-pixel values (e.g. width:100% while maximized) that parseInt()
       // would truncate into a tiny, wrong size on the next open.
       const r = el.getBoundingClientRect();
       localStorage.setItem('mvmos_win_geom_' + id, JSON.stringify({
-        pinned, left: Math.round(r.left) + 'px', top: Math.round(r.top) + 'px',
+        pinned: true, left: Math.round(r.left) + 'px', top: Math.round(r.top) + 'px',
         width: Math.round(r.width) + 'px', height: Math.round(r.height) + 'px',
       }));
     } catch (e) {}
@@ -706,7 +712,6 @@ const Desktop = (() => {
         </div>
         <div class="window-title">${titleHtml}</div>
         ${!mobile ? `<button class="wbtn-ontop" title="${t('win_always_on_top')}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg"><path d="M5 4h14"/><path d="M12 20V9"/><path d="M7 13l5-5l5 5"/></svg></button>` : ''}
-        ${!mobile ? `<button class="wbtn-pin" title="${t('win_pin_size')}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg"><path d="M9 4h6l-.5 5.5L18 12v2h-5v5l-1 1l-1-1v-5H6v-2l3.5-2.5z"/></svg></button>` : ''}
         ${appSettings && !hubProfile ? `<button class="wbtn-appsettings" title="${t('settings_title')}">⚙</button>` : ''}
         ${hubProfile ? `<button class="wbtn-profile" title="${t('win_profile')}" aria-haspopup="menu"></button>` : ''}
       </div>`}
@@ -764,26 +769,19 @@ const Desktop = (() => {
       clear() { if (footerCustom) footerCustom.innerHTML = ''; },
     };
 
-    let pinned = !!_readPinnedGeom(pinId);
-    // Pinning is a snapshot, not a live-tracked lock: moving or resizing a
-    // pinned window means the user wants it elsewhere now, so that action
-    // itself clears the pin instead of silently overwriting the saved spot.
-    function unpinOnMove() {
-      if (!pinned) return;
-      pinned = false;
-      const pinBtn = el.querySelector('.wbtn-pin');
-      if (pinBtn) { pinBtn.classList.remove('pinned'); pinBtn.title = t('win_pin_size'); }
-      _writePinnedGeom(pinId, el, false);
-    }
+    // The window's size and position are saved whenever the person moves or
+    // resizes it, and used again the next time it opens.
+    const saveGeom = () => _writePinnedGeom(pinId, el);
+    const defaultGeom = { width, height };
 
     if (!mobile) {
-      makeWindowDraggable(el, titlebar, unpinOnMove);
-      makeWindowResizable(el, el.querySelector('.window-resize'), () => onResize && onResize(el), unpinOnMove);
+      makeWindowDraggable(el, titlebar, saveGeom);
+      makeWindowResizable(el, el.querySelector('.window-resize'), () => onResize && onResize(el), saveGeom);
     }
 
     el.querySelector('.wbtn-close')?.addEventListener('click', () => closeWindow(id));
     el.querySelector('.wbtn-min')?.addEventListener('click', () => toggleMinimize(id));
-    el.querySelector('.wbtn-max')?.addEventListener('click', () => { unpinOnMove(); toggleMaximize(el); });
+    el.querySelector('.wbtn-max')?.addEventListener('click', () => { toggleMaximize(el); });
 
     const onTopBtn = el.querySelector('.wbtn-ontop');
     if (onTopBtn) {
@@ -795,19 +793,6 @@ const Desktop = (() => {
         onTopBtn.classList.toggle('active', w.onTop);
         onTopBtn.title = w.onTop ? t('win_not_on_top') : t('win_always_on_top');
         focusWindow(id);
-      });
-    }
-
-    const pinBtn = el.querySelector('.wbtn-pin');
-    if (pinBtn) {
-      pinBtn.classList.toggle('pinned', pinned);
-      pinBtn.title = pinned ? t('win_unpin_size') : t('win_pin_size');
-      pinBtn.addEventListener('click', e => {
-        e.stopPropagation();
-        pinned = !pinned;
-        pinBtn.classList.toggle('pinned', pinned);
-        pinBtn.title = pinned ? t('win_unpin_size') : t('win_pin_size');
-        _writePinnedGeom(pinId, el, pinned);
       });
     }
 
@@ -841,7 +826,19 @@ const Desktop = (() => {
       focusWindow(id);
     }
 
-    windows[id] = { el, pinId, title, icon: icon || '📦', iconImage: _lead != null ? _img : null, titleText: _lead, minimized: false, onTop: false, origStyle: null, closeToTray, onClose, onAppSettings: appSettings ? (onAppSettings || null) : null };
+    const resetGeom = () => {
+      _clearPinnedGeom(pinId);
+      if (el.dataset.maximized) toggleMaximize(el);
+      const w = Math.min(defaultGeom.width, window.innerWidth - 20);
+      const h = Math.min(defaultGeom.height, window.innerHeight - 64);
+      el.style.left = Math.max(20, (window.innerWidth - w) / 2) + 'px';
+      el.style.top = Math.max(20, (window.innerHeight - h - 44) / 2) + 'px';
+      el.style.width = w + 'px';
+      el.style.height = h + 'px';
+      if (onResize) onResize(el);
+    };
+
+    windows[id] = { el, pinId, resetGeom, title, icon: icon || '📦', iconImage: _lead != null ? _img : null, titleText: _lead, minimized: false, onTop: false, origStyle: null, closeToTray, onClose, onAppSettings: appSettings ? (onAppSettings || null) : null };
 
     // taskbar button
     const tbItem = document.createElement('div');
@@ -863,6 +860,7 @@ const Desktop = (() => {
       [
         { label: title, style: 'font-weight:600', disabled: true },
         { label: '─────', disabled: true },
+        ...(mobile ? [] : [{ label: '↺ ' + t('win_reset_geometry'), action: () => windows[id]?.resetGeom?.() }]),
         { label: '✕ ' + (window._t?.('close') || 'Close'), action: () => closeWindow(id), style: 'color:#ff5555' },
       ].forEach(({ label, action, style, disabled }) => {
         const it = document.createElement('div');

@@ -304,6 +304,13 @@ const AppHub = (() => {
       const loginForm = c.querySelector('#ah-login-form');
       const regForm   = c.querySelector('#ah-reg-form');
 
+      function finishLogin(data) {
+        localStorage.setItem('apphub_token', data.token);
+        window.dispatchEvent(new CustomEvent('apphub_login', { detail: { token: data.token, user: data.user } }));
+        _pubUser = data.user;
+        _renderProfile(c);
+      }
+
       function showLogin() {
         const tl = c.querySelector('#ah-tab-login'), tr = c.querySelector('#ah-tab-reg');
         if (tl) tl.style.cssText = 'flex:1;border:none;border-radius:6px;padding:6px;font-size:.82rem;font-family:inherit;cursor:pointer;background:var(--accent);color:var(--on-accent,#fff);font-weight:600';
@@ -316,28 +323,31 @@ const AppHub = (() => {
             <input class="s-inp" id="ah-pw" type="password" placeholder="${t('ah_password_ph')}" autocomplete="current-password">
             <div class="s-err" id="ah-err" style="color:color-mix(in srgb,#f38ba8 35%,var(--text,#c9d1d9));font-size:.82rem;min-height:16px"></div>
             <button class="s-btn" id="ah-login-btn" style="background:var(--accent);color:var(--on-accent,#fff);font-weight:600">${t('ah_login')}</button>
+            <button class="s-btn-sm" id="ah-device-login" type="button">${t('ah_device_start')}</button>
           </div>`;
         const btn = loginForm.querySelector('#ah-login-btn');
+        loginForm.querySelector('#ah-device-login').onclick = () => MvmAppHubSignIn.showDeviceLogin(loginForm, {
+          t, cancelClass:'s-btn-sm', errorClass:'s-err', onCancel:showLogin, onSuccess:finishLogin,
+        });
         const err = loginForm.querySelector('#ah-err');
         btn.onclick = async () => {
           const un = loginForm.querySelector('#ah-un').value.trim();
           const pw = loginForm.querySelector('#ah-pw').value;
           if (!un || !pw) { err.textContent = t('ah_fill_all_fields'); return; }
           btn.disabled = true; err.textContent = '';
-          const r = await fetch('/api/pub/apphub/login', {
-            method: 'POST',
-            headers: {'Content-Type':'application/json'},
-            body: JSON.stringify({username: un, password: pw}),
-          }).catch(()=>null);
-          if (r?.ok) {
-            const d = await r.json();
-            localStorage.setItem('apphub_token', d.token);
-            window.dispatchEvent(new CustomEvent('apphub_login', { detail: { token: d.token, user: d.user } }));
-            _pubUser = d.user;
-            _renderProfile(c);
+          const { status, data } = await MvmAppHubSignIn.request('/login', {username:un,password:pw});
+          if (!btn.isConnected || loginForm.hidden || loginForm.style.display === 'none') return;
+          if (data.totp_required && data.pending_token) {
+            MvmAppHubSignIn.showCode(loginForm, data.pending_token, {
+              t, inputClass:'s-inp', buttonClass:'s-btn ah-verify-btn', cancelClass:'s-btn-sm',
+              errorClass:'ah-verify-error', onCancel:showLogin, onSuccess:finishLogin,
+            });
+            loginForm.querySelector('.ah-verify-btn').style.cssText = 'background:var(--accent);color:var(--on-accent,#fff);font-weight:600';
+            loginForm.querySelector('.ah-verify-error').style.cssText = 'color:color-mix(in srgb,#f38ba8 35%,var(--text,#c9d1d9));font-size:.82rem;min-height:16px';
+          } else if (data.token) {
+            finishLogin(data);
           } else {
-            const d = r ? await r.json().catch(()=>({})) : {};
-            err.textContent = d.detail || t('ah_login_failed');
+            err.textContent = t(status === 401 ? 'ah_pub_invalid_credentials' : 'ah_login_failed');
             btn.disabled = false;
           }
         };
@@ -348,6 +358,7 @@ const AppHub = (() => {
         c.querySelector('#ah-tab-login').style.cssText = 'flex:1;border:none;border-radius:6px;padding:6px;font-size:.82rem;font-family:inherit;cursor:pointer;background:none;color:var(--text-dim)';
         c.querySelector('#ah-tab-reg').style.cssText   = 'flex:1;border:none;border-radius:6px;padding:6px;font-size:.82rem;font-family:inherit;cursor:pointer;background:var(--accent);color:var(--on-accent,#fff);font-weight:600';
         loginForm.style.display = 'none';
+        loginForm.replaceChildren();
         regForm.style.display   = 'flex';
         regForm.innerHTML = `
           <input class="s-inp" id="ah-r-dn" placeholder="${t('ah_display_name_ph')}">
@@ -403,13 +414,25 @@ const AppHub = (() => {
                  style="font-size:.78rem;color:var(--accent);text-decoration:none;border:1px solid var(--accent);border-radius:6px;padding:4px 10px">
                 ${t('ah_edit_profile')}
               </a>
+              <a href="/pub/apphub/?tab=settings&amp;section=security" target="_blank" rel="noopener"
+                 style="font-size:.78rem;color:var(--accent);text-decoration:none;border:1px solid var(--border);border-radius:6px;padding:4px 10px">
+                ${t('ah_totp_security')}
+              </a>
               <button id="ah-logout" style="border:none;background:none;color:var(--text-dim);font-size:.78rem;cursor:pointer;font-family:inherit;padding:4px 10px;border:1px solid var(--border);border-radius:6px">${t('ah_logout')}</button>
             </div>
           </div>
           <div style="background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:12px;font-size:.82rem;color:var(--text-dim);line-height:1.6">
             ${t('ah_account_active')}
           </div>
+          <button id="ah-approve-device" class="s-btn-sm" type="button">${t('ah_device_approve')}</button>
         </div>`;
+      c.querySelector('#ah-approve-device').onclick = () => {
+        c.innerHTML = '<div style="padding:20px;max-width:440px"></div>';
+        MvmAppHubSignIn.showDeviceApproval(c.firstElementChild, {
+          t, token:getToken(), inputClass:'s-inp', buttonClass:'s-btn', cancelClass:'s-btn-sm',
+          errorClass:'s-err', onClose:() => _renderProfile(c),
+        });
+      };
       c.querySelector('#ah-logout').onclick = async () => {
         await fetch('/api/pub/apphub/logout', {method:'POST',headers:{'X-Pub-Token':getToken()}}).catch(()=>{});
         localStorage.removeItem('apphub_token');

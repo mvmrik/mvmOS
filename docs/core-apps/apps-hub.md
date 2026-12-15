@@ -19,7 +19,13 @@ Apps Hub provides lightweight profiles for people using public pages. A profile 
 
 Public themes choose contrasting text for accent backgrounds, including buttons and selections. This updates when switching between light, dark and automatic appearance, independently of the desktop theme.
 
+Each profile can turn on two-factor authentication in **Settings → Security**. Scan the QR code or enter the secret key in an authenticator app, then confirm with the profile password and the app's six-digit code. Keep the setup key somewhere safe so you can restore it if you lose the app. Enabling this signs the profile out of its other sessions. New sign-ins on the public page and in the desktop Apps Hub then require a fresh code after the password. To turn it off, confirm with your password and a fresh code under Security.
+
 A browser can hold several profiles at once. Choose **Sign in to another profile** in the profile menu of the public page, log in, and the profiles you have signed in to are listed in the same menu; picking one switches to it at once. The list stays in that browser only and the server learns nothing new. A profile whose sign-in has expired or ended elsewhere is dropped from the list when you try it, and logging out of one profile switches to another that is still signed in.
+
+To sign in on a new device, choose **Sign in from another device** and keep the six-digit code visible. On a device already signed in to the correct profile, choose **Sign in on another device** from the public profile menu or **Approve a sign-in** from the desktop Apps Hub account tab. Enter the code to sign in automatically on the new device.
+
+Codes expire after two minutes and can be used once. Approve only a request you started on a device you control. If the profile has two-factor authentication enabled, approval requires a session that already passed the second factor or a fresh authenticator code on the approving device.
 
 The administrator can separately allow invitations. Each signed-in public user can then create a single-use registration link that expires after seven days, with up to 20 unused invitations at a time. Invitations may be used while public registration is open, or the administrator can close public registration and leave invitations enabled to make new accounts invitation-only. Used, expired, disabled, or otherwise invalid links cannot create an account. A user's own invitations are listed in the Invitations tab of the public Apps Hub page, reached from the profile menu: links still waiting show when they expire and can be copied again, accepted ones show who registered with them, and any invitation can be deleted, which stops a waiting link from working while an account created with it stays.
 
@@ -59,7 +65,7 @@ The app's `api.py`, `desktop.py` or legacy `backend.py` handles buttons in `_com
 
 Every public app page has a New post button in the shared header. It opens the composer from inside the app, and offers the recent things the visitor did in that app, such as adding a listing or logging a drink, as values to put into the text, so a post can be written in a moment. The list of recent activity is kept only in the visitor's own browser, is shown only to them and can be cleared. Texts can be saved as templates for an app, up to 50 for each app. Apps do not have to be written for this and none is named in it.
 
-The public Settings page is split into sections: Appearance, Apps, Language and formats, Sharing, and, for profiles that have it, the API. Links to the API open that section.
+The public Settings page includes Appearance, Apps, Language and formats, Security, Sharing, Service keys, and, for profiles that have it, the API. Links to the API open that section.
 
 ## Profile-specific app visibility
 

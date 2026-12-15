@@ -17,7 +17,7 @@ MODES = ("hub", "app")
 # Shared files every public page loads (frontend/ root).
 _SHARED_FILES = {
     "/asset.js", "/ai-credits.js", "/accent-contrast.js", "/datetime-picker.js", "/file-picker.js", "/uploader.js",
-    "/extension-bridge.js", "/keyboard-preference.js", "/logo.png",
+    "/apphub-signin.js", "/extension-bridge.js", "/keyboard-preference.js", "/logo.png",
     "/favicon.ico", "/sw.js", "/manifest.webmanifest",
 }
 # Shared API the public header and pages call with an Apps Hub token: the bell,

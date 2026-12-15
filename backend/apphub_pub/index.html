@@ -17,7 +17,7 @@
   input{font-family:inherit}
   .card{background:var(--surface1);border:1px solid var(--border);border-radius:12px}
   .btn{border:none;border-radius:8px;padding:9px 20px;font-size:.9rem;font-weight:600}
-  .btn-primary{background:var(--accent);color:#1e1e2e}
+  .btn-primary{background:var(--accent);color:var(--on-accent,#1e1e2e)}
   .btn-primary:hover{opacity:.9}
   .btn-secondary{background:var(--surface2);color:var(--fg);border:1px solid var(--border)}
   .btn-secondary:hover{background:var(--border)}
@@ -35,7 +35,7 @@
   .subtabs::-webkit-scrollbar{display:none}
   .subtab{flex:0 0 auto;white-space:nowrap}
   .subtab{background:var(--surface2);border:1px solid var(--border);color:var(--fg2);border-radius:999px;padding:7px 14px;font-size:.85rem;font-weight:600}
-  .subtab.active{background:var(--accent);border-color:var(--accent);color:#1e1e2e}
+  .subtab.active{background:var(--accent);border-color:var(--accent);color:var(--on-accent,#1e1e2e)}
   .subtab:hover:not(.active){color:var(--fg)}
   .aud-opt{display:flex;align-items:flex-start;gap:10px;padding:10px;border-radius:10px;border:2px solid var(--border);cursor:pointer}
   .aud-opt.active{border-color:var(--accent)}
@@ -67,6 +67,7 @@
 <div id="app"></div>
 <button id="pwa-install" hidden style="position:fixed;right:16px;bottom:16px;z-index:20;border:0;border-radius:999px;padding:10px 16px;background:var(--accent);color:#1e1e2e;font-weight:700;box-shadow:0 4px 16px #0008"></button>
 <script src="/i18n/i18n.js"></script>
+<script src="/apphub-signin.js"></script>
 <script src="/pub/apphub/avatar.js"></script>
 <script>
 let _installPrompt;
@@ -201,6 +202,17 @@ function _setAuthTab(t) {
   r.style.color      = t==='register' ? 'var(--fg)'       : 'var(--fg2)';
 }
 
+async function finishLogin(data) {
+  _token = data.token;
+  _me = data.user;
+  localStorage.setItem('apphub_token', _token);
+  history.replaceState(null, '', location.pathname);
+  _me = await fetch(BASE + '/me', {headers:{'X-Pub-Token':_token}}).then(r => r.ok ? r.json() : _me).catch(() => _me);
+  if (_afterAuth()) return;
+  await _loadPrefs();
+  showDashboard(_startTab);
+}
+
 function renderLoginForm() {
   const f = app.querySelector('#a-form');
   f.innerHTML = `
@@ -209,30 +221,36 @@ function renderLoginForm() {
       <input class="inp" id="a-pass" type="password" placeholder="${t('ah_password_ph')}" autocomplete="current-password">
       <div class="err" id="a-err"></div>
       <button class="btn btn-primary" id="a-sub">${t('ah_pub_log_in')}</button>
+      <button class="btn btn-secondary" id="a-device" type="button">${t('ah_device_start')}</button>
     </div>`;
   const sub = async () => {
     const u = f.querySelector('#a-user').value.trim();
     const p = f.querySelector('#a-pass').value;
     if (!u || !p) return;
-    f.querySelector('#a-sub').disabled = true;
-    const r = await fetch(BASE + '/login', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u,password:p})});
-    if (r.ok) {
-      const d = await r.json(); _token = d.token; _me = d.user;
-      localStorage.setItem('apphub_token', _token);
-      history.replaceState(null, '', location.pathname);
-      _me = await fetch(BASE + '/me', {headers:{'X-Pub-Token':_token}}).then(r => r.ok ? r.json() : _me).catch(() => _me);
-      if (_afterAuth()) return;
-      await _loadPrefs();
-      showDashboard();
+    const submit = f.querySelector('#a-sub');
+    if (submit.disabled) return;
+    submit.disabled = true;
+    const { status, data } = await MvmAppHubSignIn.request('/login', {username:u,password:p});
+    if (!submit.isConnected) return;
+    if (data.totp_required && data.pending_token) {
+      MvmAppHubSignIn.showCode(f, data.pending_token, {
+        t, inputClass:'inp', buttonClass:'btn btn-primary', cancelClass:'btn btn-secondary',
+        errorClass:'err', onCancel:renderLoginForm, onSuccess:finishLogin,
+      });
+    } else if (data.token) {
+      await finishLogin(data);
     } else {
-      const d = await r.json().catch(()=>({}));
-      f.querySelector('#a-err').textContent = d.detail || t('ah_pub_invalid_credentials');
-      f.querySelector('#a-sub').disabled = false;
+      f.querySelector('#a-err').textContent = t(status === 401 ? 'ah_pub_invalid_credentials' : 'ah_login_failed');
+      submit.disabled = false;
     }
   };
   f.querySelector('#a-sub').onclick = sub;
+  f.querySelector('#a-device').onclick = () => MvmAppHubSignIn.showDeviceLogin(f, {
+    t, cancelClass:'btn btn-secondary', errorClass:'err',
+    onCancel:renderLoginForm, onSuccess:finishLogin,
+  });
   f.querySelector('#a-pass').onkeydown = e => { if(e.key==='Enter') sub(); };
-  setTimeout(() => f.querySelector('#a-user').focus(), 50);
+  f.querySelector('#a-user').focus();
 }
 
 function renderRegForm() {
@@ -276,7 +294,7 @@ let _feedView = null;     // the mounted Community feed, while that tab is open
 let _feedUnseen = {count:0, important:false};
 let _feedPoll = null;
 let _feedCheck = 0;
-let _settingsSection = _params.get('section') === 'keys' ? 'keys' : 'appearance';
+let _settingsSection = _params.get('section') || 'appearance';
 
 function showDashboard(activeTab) {
   activeTab = _activeTab = activeTab || 'apps';
@@ -332,6 +350,13 @@ function renderTab(t) {
   if (t === 'invitations') renderInvitations(c);
   if (t === 'profile')    renderProfile(c);
   if (t === 'settings')   renderSettings(c);
+  if (t === 'device-login') {
+    c.innerHTML = '<div class="card" style="padding:16px;margin:16px;max-width:440px"></div>';
+    MvmAppHubSignIn.showDeviceApproval(c.firstElementChild, {
+      t:window.t, token:_token, inputClass:'inp', buttonClass:'btn btn-primary',
+      cancelClass:'btn btn-secondary', errorClass:'err', onClose:() => showDashboard('apps'),
+    });
+  }
 }
 
 // Lets layout.js's avatar-menu links (Credits/Profile/Settings — no longer
@@ -878,6 +903,7 @@ function renderSettings(c) {
     ['appearance', t('ah_pub_settings_sec_appearance')],
     ['apps', t('ah_pub_tab_apps')],
     ['formats', t('ah_pub_settings_sec_formats')],
+    ['security', t('ah_totp_security')],
     ['sharing', t('feed_settings_title')],
     ['keys', t('keys_title')],
   ].concat(_me.api ? [['api', t('extapi_pub_title')]] : []);
@@ -932,6 +958,9 @@ function renderSettings(c) {
         <input id="st-disable-software-keyboard" type="checkbox" ${disableSoftwareKeyboard ? 'checked' : ''}>
       </label>
       </div>
+      <div data-sec="security">
+        <div class="card" id="st-security" style="padding:16px;width:100%;max-width:520px;display:grid;gap:12px"></div>
+      </div>
       <div data-sec="sharing" style="display:flex;flex-direction:column;gap:20px">
         <div class="card" style="padding:16px;display:flex;flex-direction:column;gap:12px">
           <div style="font-weight:600;font-size:13px">${t('feed_settings_audience')}</div>
@@ -945,11 +974,18 @@ function renderSettings(c) {
     </div>`;
 
   let apiMounted = false;
+  const security = c.querySelector('#st-security');
   function showSection(id) {
     _settingsSection = id;
     c.querySelectorAll('.subtab').forEach(b => b.classList.toggle('active', b.dataset.sec === id));
+    c.querySelector('.subtab.active')?.scrollIntoView({block:'nearest', inline:'nearest'});
     c.querySelectorAll('div[data-sec]').forEach(el => { el.style.display = el.dataset.sec === id ? 'flex' : 'none'; });
     if (id === 'api' && !apiMounted) { apiMounted = true; _mountApiTokens(c.querySelector('#api-tokens')); }
+    if (id === 'security') {
+      if (!security.hasChildNodes()) renderSecurity(security);
+    } else {
+      security.replaceChildren();
+    }
   }
   c.querySelectorAll('.subtab').forEach(b => { b.onclick = () => showSection(b.dataset.sec); });
   showSection(_settingsSection);
@@ -1102,6 +1138,105 @@ function renderSettings(c) {
 }
 
 // ── API keys (a section of Settings) ────────────────────────────
+async function renderSecurity(container) {
+  const { request, errors } = MvmAppHubSignIn;
+  const token = _token;
+  container.innerHTML = `<strong>${t('users_2fa')}</strong><span aria-live="polite">${t('ah_pub_loading')}</span>`;
+  const loading = container.lastElementChild;
+  const { status, data } = await request('/me/totp', undefined, token);
+  if (!loading.isConnected) return;
+  if (status !== 200) {
+    loading.textContent = t('ah_login_failed');
+    return;
+  }
+  showStatus(data.enabled);
+
+  function showStatus(enabled) {
+    container.innerHTML = `
+      <strong>${t('users_2fa')}</strong>
+      <span style="color:var(--fg2)" aria-live="polite">${t(enabled ? 'users_2fa_on' : 'ah_disabled')}</span>
+      <div><button class="btn ${enabled ? 'btn-secondary' : 'btn-primary'}" type="button">${t(enabled ? 'ah_totp_disable' : 'users_2fa_enable_btn')}</button></div>
+      <div class="err" role="alert" hidden></div>`;
+    const button = container.querySelector('button');
+    button.onclick = async () => {
+      if (enabled) {
+        showForm(null);
+        return;
+      }
+      button.disabled = true;
+      const { status, data } = await request('/me/totp/setup', {}, token);
+      if (!button.isConnected) return;
+      if (status === 200) {
+        showForm(data);
+      } else if (data.detail === 'totp_state_changed') {
+        renderSecurity(container);
+      } else {
+        const error = container.querySelector('[role="alert"]');
+        error.hidden = false;
+        error.textContent = t('ah_pub_error_saving');
+        button.disabled = false;
+      }
+    };
+  }
+
+  function showForm(setup) {
+    const title = setup ? 'users_2fa_setup_title' : 'ah_totp_disable';
+    container.innerHTML = `
+      <strong>${t(title)}</strong>
+      ${setup ? `
+        ${setup.qr_png ? `<span>${t('users_2fa_scan')}</span><img id="st-totp-qr" alt="" style="max-width:100%;height:auto;justify-self:start">` : ''}
+        <span>${t(setup.qr_png ? 'users_2fa_secret_label' : 'ah_totp_enter_key')}</span>
+        <code id="st-totp-key" dir="ltr" style="overflow-wrap:anywhere;user-select:all;color:var(--fg)"></code>
+        <small style="color:var(--fg2)">${t('users_2fa_backup_warning')}</small>
+        <small style="color:var(--fg2)">${t('ah_totp_other_sessions')}</small>` : ''}
+      <form novalidate style="display:grid;gap:10px">
+        <label for="st-totp-password">${t('ah_password_ph')}</label>
+        <input class="inp" id="st-totp-password" type="password" autocomplete="current-password" required>
+        <label for="st-totp-code">${t('ah_totp_code')}</label>
+        <input class="inp" id="st-totp-code" inputmode="numeric" autocomplete="one-time-code"
+               required pattern="[0-9]{6}" maxlength="6" dir="ltr">
+        <div class="err" role="alert"></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-primary" type="submit">${t(setup ? 'users_2fa_enable_btn' : 'ah_totp_disable')}</button>
+          <button class="btn btn-secondary" type="button">${t('ah_cancel')}</button>
+        </div>
+      </form>`;
+    if (setup) {
+      container.querySelector('#st-totp-key').textContent = setup.secret;
+      if (setup.qr_png) container.querySelector('#st-totp-qr').src = 'data:image/png;base64,' + setup.qr_png;
+    }
+    const form = container.querySelector('form');
+    const password = form.querySelector('#st-totp-password');
+    const code = form.querySelector('#st-totp-code');
+    const submit = form.querySelector('button[type="submit"]');
+    const error = form.querySelector('[role="alert"]');
+    form.querySelector('button[type="button"]').onclick = () => showStatus(!setup);
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (submit.disabled) return;
+      if (!password.value || !code.validity.valid) {
+        error.textContent = t(!password.value ? 'ah_fill_all_fields' : 'users_2fa_code_required');
+        (!password.value ? password : code).focus();
+        return;
+      }
+      submit.disabled = true;
+      error.textContent = '';
+      const { status, data } = await request(setup ? '/me/totp/confirm' : '/me/totp/disable',
+        {password:password.value, code:code.value}, token);
+      if (!form.isConnected) return;
+      if (status === 200) {
+        showStatus(data.enabled);
+      } else if (data.detail === 'totp_state_changed') {
+        renderSecurity(container);
+      } else {
+        error.textContent = t(errors[data.detail] || 'ah_pub_error_saving');
+        submit.disabled = data.detail === 'totp_setup_expired';
+      }
+    };
+    password.focus({preventScroll:true});
+  }
+}
+
 // Keys for an outside service (Google Maps today), kept for this profile only.
 // The server never sends one back, only its last four characters, and the
 // administrator cannot read or remove them. A key with no app ticked works in

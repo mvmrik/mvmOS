@@ -14,6 +14,7 @@ mvmOS signs users in with their Linux credentials and can provide a real termina
 - Use HTTPS through Nginx or a Cloudflare Tunnel.
 - Do not expose an unprotected mvmOS port directly to the public internet.
 - Enable two-factor authentication in Settings for accounts that need it.
+- Ask Apps Hub profile owners to turn on two-factor authentication under **Settings → Security** on the public Apps Hub page, and to approve sign-ins from another device only for requests they started themselves.
 - Use strong Linux passwords and remove unused accounts.
 - Keep the operating system, Core, and installed apps updated.
 - Restrict root and administrator access to trusted people.

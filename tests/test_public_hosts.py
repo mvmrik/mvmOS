@@ -12,7 +12,7 @@ from backend import public_hosts  # noqa: E402
 class PublicHosts(unittest.TestCase):
     def test_shared_pieces_reach_every_public_host(self):
         for mode, app in (("hub", "apphub"), ("app", "mvmai")):
-            for p in ("/asset.js", "/i18n/en.js", "/pub/apphub/layout.js", "/api/pub/apphub/me",
+            for p in ("/asset.js", "/apphub-signin.js", "/i18n/en.js", "/pub/apphub/layout.js", "/api/pub/apphub/me",
                       "/api/notifications", "/api/notifications/badges", "/api/settings/display"):
                 self.assertTrue(public_hosts.allows(mode, app, p), (mode, p))
 
