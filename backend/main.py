@@ -590,6 +590,7 @@ async def layout_inject_middleware(request: Request, call_next):
         # The popup page stays as the app wrote it, apart from the shared date
         # and time control, which apps in the popup need as much as anywhere.
         picker_snippet = (f'<script src="{asset("/datetime-picker.js")}"></script>'
+                          f'<script src="{asset("/units.js")}"></script>'
                           f'<script src="{asset("/file-picker.js")}"></script>'
                           f'<script src="{asset("/uploader.js")}"></script>')
         html = html.replace("</head>", picker_snippet + "</head>", 1) if "</head>" in html else picker_snippet + html
@@ -610,6 +611,7 @@ async def layout_inject_middleware(request: Request, call_next):
     if not n:
         html = boot + html
     picker_snippet = (f'<script src="{asset("/datetime-picker.js")}"></script>'
+                      f'<script src="{asset("/units.js")}"></script>'
                       f'<script src="{asset("/file-picker.js")}"></script>'
                       f'<script src="{asset("/uploader.js")}"></script>')
     html = html.replace("</head>", picker_snippet + "</head>", 1) if "</head>" in html else picker_snippet + html

@@ -888,6 +888,35 @@
     });
   }
 
+  // Apps that offer a live icon (a short symbol and text of their own); the page
+  // decides where to draw them. An icon marked stale is not up to date yet and
+  // its app is working on it, so the page asks for just the icons again in a
+  // moment instead of waiting for the next full refresh.
+  var _iconTimer = null, _iconTries = 0, _iconBusy = false;
+  function applyIcons(icons) {
+    window.MvmLiveIcons = icons && typeof icons === 'object' ? icons : {};
+    document.dispatchEvent(new CustomEvent('mvm-live-icons'));
+    clearTimeout(_iconTimer); _iconTimer = null;
+    var stale = Object.keys(window.MvmLiveIcons).some(function (k) { return window.MvmLiveIcons[k].stale; });
+    if (!stale) { _iconTries = 0; return; }
+    if (_iconTries >= 15) return;
+    _iconTries++;
+    _iconTimer = setTimeout(function () { if (!document.hidden) refreshIcons(); }, 2000);
+  }
+
+  async function refreshIcons() {
+    var token = localStorage.getItem(TOKEN_KEY);
+    if (!token || _iconBusy) return;
+    _iconBusy = true;
+    try {
+      var r = await fetch('/api/pub/apphub/live/icons', { headers: { 'X-Pub-Token': token } });
+      if (!r.ok) return;
+      var d = await r.json();
+      applyIcons(d.icons);
+    } catch (e) { /* the next poll tries again */ }
+    finally { _iconBusy = false; }
+  }
+
   async function refreshLive() {
     var token = localStorage.getItem(TOKEN_KEY);
     if (!token) { _live = []; renderLive(); return; }
@@ -897,6 +926,8 @@
       var d = await r.json();
       _live = Array.isArray(d.items) ? d.items : [];
       _liveAt = Date.now();
+      _iconTries = 0;
+      applyIcons(d.icons);
     } catch (e) { return; }
     renderLive();
   }

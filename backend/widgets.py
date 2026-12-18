@@ -319,6 +319,35 @@ async def install_widget(body: InstallRequest, session=Depends(require_admin)):
     return JSONResponse({"ok": True})
 
 
+# ── Widget offered by an installed app ────────────────────────────────────────
+# An app that registers a widget surface is placed on the desktop as a row
+# `app.<id>` here, so position, size and removal reuse the widget routes. The
+# app's own files stay in apps/<id>; nothing is copied to widgets/.
+
+APP_WIDGET_PREFIX = "app."
+
+
+class AppWidgetRequest(BaseModel):
+    app_id: str
+
+
+@router.post("/app")
+async def add_app_widget(body: AppWidgetRequest, session=Depends(require_admin)):
+    app_id = safe_id(body.app_id)
+    with get_conn() as conn:
+        app = conn.execute("SELECT name, icon, version, description FROM plugins WHERE id=?", (app_id,)).fetchone()
+        if not app:
+            return JSONResponse({"error": "App not installed"}, status_code=404)
+        max_order = conn.execute("SELECT COALESCE(MAX(taskbar_order),0) FROM widgets").fetchone()[0]
+        conn.execute(
+            """INSERT OR IGNORE INTO widgets
+               (id, name, icon, category, version, description, widget_type, store_id, installed_at, taskbar_order)
+               VALUES (?, ?, ?, 'App', ?, ?, 'desktop', NULL, strftime('%s','now'), ?)""",
+            (APP_WIDGET_PREFIX + app_id, app["name"], app["icon"], app["version"], app["description"], max_order + 1),
+        )
+    return JSONResponse({"ok": True})
+
+
 # ── Uninstall ─────────────────────────────────────────────────────────────────
 
 @router.delete("/{widget_id}")

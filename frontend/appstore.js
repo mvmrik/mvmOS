@@ -64,6 +64,7 @@ const AppStore = (() => {
           <div class="as-tab" data-tab="app-stores">🔗 ${t('as_stores')}</div>
           <div class="as-sidebar-sep"></div>
           <div class="as-sidebar-group-label">${t('as_mvmos_widgets')}</div>
+          <div class="as-tab" data-tab="widget-apps">${t('ws_tab_apps')}</div>
           <div class="as-tab" data-tab="wstore">🏪 ${t('appstore_tab_store')}</div>
           <div class="as-tab" data-tab="widget-installed">✅ ${t('as_installed')}</div>
           <div class="as-tab" data-tab="widget-stores">🔗 ${t('as_stores')}</div>
@@ -137,6 +138,14 @@ const AppStore = (() => {
               </div>
             </div>
             <div class="as-list" id="as-stores-list"><div class="as-loading"\>${t('loading')}</div></div>
+          </div>
+
+          <!-- Widgets that installed apps offer by themselves -->
+          <div class="as-panel" id="asp-widget-apps">
+            <div class="as-toolbar">
+              <span style="font-size:.8rem;color:var(--text-dim);flex:1">${t('ws_apps_widgets')}</span>
+            </div>
+            <div class="as-list" id="as-widget-apps-list"></div>
           </div>
 
           <!-- Widget Installed -->
@@ -242,6 +251,7 @@ const AppStore = (() => {
         if (tab.dataset.tab === 'app-stores') loadStores(body);
         if (tab.dataset.tab === 'browse' && !_browsedLoaded) { _browsedLoaded = true; loadCategories(body); }
         if (tab.dataset.tab === 'installed' && !_installedLoaded) { _installedLoaded = true; loadInstalled(body); }
+        if (tab.dataset.tab === 'widget-apps') { loadWidgetApps(body); body._as.refreshCurrent = () => loadWidgetApps(body); }
         if (tab.dataset.tab === 'widget-installed') { loadWidgetInstalled(body); body._as.refreshCurrent = () => loadWidgetInstalled(body); }
         if (tab.dataset.tab === 'widget-stores') loadWidgetStores(body);
         if (tab.dataset.tab === 'theme-installed') { loadThemeInstalled(body); body._as.refreshCurrent = () => loadThemeInstalled(body); }
@@ -1176,6 +1186,36 @@ const AppStore = (() => {
       }
     }
     return success;
+  }
+
+  // Widgets an installed app offers itself (mvmOS.registerSurface): nothing to download, they only
+  // go on or come off the desktop.
+  function loadWidgetApps(body) {
+    const list = body.querySelector('#as-widget-apps-list');
+    const surfaces = window.mvmOS?.surfaces?.() || {};
+    const ids = Object.keys(surfaces).filter(id => surfaces[id].widget);
+    if (!ids.length) { list.innerHTML = `<div class="as-loading">${t('ws_apps_none')}</div>`; return; }
+    list.innerHTML = '';
+    ids.forEach(id => {
+      const app = window.mvmOS?._apps?.[id] || {};
+      const placed = window.mvmOS.appWidgetPlaced(id);
+      const row = document.createElement('div');
+      row.className = 'as-pkg-row';
+      row.innerHTML = `
+        <div class="as-pkg-info" style="flex:1">
+          <div class="as-pkg-top">
+            <span class="as-pkg-name"></span>
+            ${placed ? `<span class="as-installed-badge">${t('ws_apps_on_desktop')}</span>` : ''}
+          </div>
+        </div>
+        <button class="s-btn s-btn-sm ${placed ? 's-btn-danger' : ''}">${placed ? t('ws_remove') : t('ws_add')}</button>`;
+      row.querySelector('.as-pkg-name').textContent = `${app.icon || '🔲'} ${app.name || id}`;
+      row.querySelector('button').addEventListener('click', async () => {
+        await (placed ? window.mvmOS.removeAppWidget(id) : window.mvmOS.addAppWidget(id));
+        loadWidgetApps(body);
+      });
+      list.appendChild(row);
+    });
   }
 
   async function loadWidgetInstalled(body) {

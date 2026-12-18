@@ -91,6 +91,13 @@ VALID_FONT_SIZES = {"sm", "md", "lg", "xl", "xxl", "xxxl"}
 # currency applies, until a signed-in account picks its own.
 VALID_DATE_FORMATS = {"", "DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD"}
 VALID_TIME_FORMATS = {"", "12", "24"}
+# Units for measured values. Empty means the system setting applies. The values are
+# the same ids as in frontend/units.js and backend/settings.py.
+VALID_UNITS = {
+    "temperature_unit": {"", "c", "f"},
+    "speed_unit": {"", "kmh", "ms", "mph", "kn"},
+    "pressure_unit": {"", "hpa", "mmhg", "inhg"},
+}
 # Kept in sync manually with frontend/settings.js's own CURRENCIES list —
 # the same list every other currency-aware surface in this codebase already
 # duplicates its own copy of, since there is no single shared source yet.
@@ -250,6 +257,9 @@ def _init_db():
             conn.execute("ALTER TABLE public_users ADD COLUMN time_format TEXT NOT NULL DEFAULT ''")
         if "currency" not in cols:
             conn.execute("ALTER TABLE public_users ADD COLUMN currency TEXT NOT NULL DEFAULT ''")
+        for unit_column in VALID_UNITS:
+            if unit_column not in cols:
+                conn.execute(f"ALTER TABLE public_users ADD COLUMN {unit_column} TEXT NOT NULL DEFAULT ''")
         # The link itself, so its creator can copy it again from their list of
         # invitations. Invitations made before this have only the hash.
         if "token" not in {r[1] for r in conn.execute("PRAGMA table_info(invitations)")}:
@@ -1427,7 +1437,8 @@ async def me_pub(x_pub_token: Optional[str] = Header(default=None)):
         **{k: u[k] for k in
            ("id", "username", "display_name", "avatar_color", "avatar_data",
             "avatar_svg", "theme", "font_size", "language",
-            "date_format", "time_format", "currency")},
+            "date_format", "time_format", "currency",
+            "temperature_unit", "speed_unit", "pressure_unit")},
         # Which optional features this installation actually has. Public pages
         # draw nothing for a feature that is missing — no locks, no upsell,
         # nothing to notice.
@@ -1450,7 +1461,91 @@ async def live_activity(x_pub_token: Optional[str] = Header(default=None)):
     u = get_pub_session(x_pub_token)
     if not u:
         raise HTTPException(401)
-    return JSONResponse({"items": await asyncio.to_thread(_live_items, u["id"])})
+    items, icons = await asyncio.gather(
+        asyncio.to_thread(_live_items, u["id"]), _live_icons(u["id"]))
+    return JSONResponse({"items": items, "icons": icons})
+
+
+@_pub.get("/live/icons")
+async def live_icons(x_pub_token: Optional[str] = Header(default=None)):
+    """Only the icons, so a page can ask again a moment later while an app is
+    still bringing its value up to date, without recomputing the whole strip."""
+    u = get_pub_session(x_pub_token)
+    if not u:
+        raise HTTPException(401)
+    return JSONResponse({"icons": await _live_icons(u["id"])})
+
+
+_LIVE_ICON_BUDGET = 2.0  # seconds for all apps together; a slow app keeps its static icon
+
+
+def _icon_hooks(user_id: str) -> list:
+    """(app_id, get_live_icon) for each app on this profile's shelf that offers one."""
+    shelf = get_user_apps(user_id)
+    hooks = []
+    for app_id in _detect_app_apis():
+        if not shelf.get(app_id) or not is_app_public(app_id) or not can_access_public_app(app_id, user_id):
+            continue
+        try:
+            fn = getattr(_load_app_api(app_id), "get_live_icon", None)
+        except Exception:
+            continue
+        if callable(fn):
+            hooks.append((app_id, fn))
+    return hooks
+
+
+def _icon_entry(row) -> Optional[dict]:
+    """Checks what an app returned. A value that is not current carries "stale": True;
+    with no symbol at all it means the app has nothing to show yet and is working on it."""
+    if not isinstance(row, dict):
+        return None
+    symbol, text = row.get("symbol"), row.get("text")
+    stale = row.get("stale") is True
+    if not (isinstance(symbol, str) and symbol.strip() and (text is None or isinstance(text, str))):
+        return {"stale": True} if stale else None
+    entry = {"symbol": symbol.strip()[:8], "text": (text or "").strip()[:8]}
+    if stale:
+        entry["stale"] = True
+    # A measured value goes as {"kind": "temperature", "value": 7.2} in the base unit
+    # (°C, m/s or hPa); the page shows it in this profile's own unit.
+    quantity = row.get("quantity")
+    if (isinstance(quantity, dict) and quantity.get("kind") in ("temperature", "speed", "pressure")
+            and isinstance(quantity.get("value"), (int, float)) and not isinstance(quantity.get("value"), bool)):
+        entry["quantity"] = {"kind": quantity["kind"], "value": float(quantity["value"])}
+    return entry
+
+
+async def _live_icons(user_id: str) -> dict:
+    """Short live icons for the apps on this profile's shelf. An app opts in with
+    get_live_icon(user_id) in app_api.py, returning {"symbol": ..., "text": ...}
+    for this profile only; core knows nothing about what either one means.
+
+    The function may be plain or `async def`. An async one runs on the server's
+    own event loop, so it can start work there (refreshing its data) and return
+    at once with "stale": True; the page then shows a small spinner and asks again."""
+    hooks = await asyncio.to_thread(_icon_hooks, user_id)
+    deadline = time.monotonic() + _LIVE_ICON_BUDGET
+    out = {}
+    for app_id, fn in hooks:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
+        try:
+            if asyncio.iscoroutinefunction(fn):
+                with _confine_app(app_id):
+                    row = await asyncio.wait_for(fn(user_id), left)
+            else:
+                def _call(app_id=app_id, fn=fn):
+                    with _confine_app(app_id):
+                        return fn(user_id)
+                row = await asyncio.to_thread(_call)
+        except Exception:
+            continue
+        entry = _icon_entry(row)
+        if entry:
+            out[app_id] = entry
+    return out
 
 
 def _live_sort_key(item: dict, index: int) -> tuple:
@@ -1588,6 +1683,9 @@ class MeUpdateBody(BaseModel):
     date_format:  Optional[str] = None
     time_format:  Optional[str] = None
     currency:     Optional[str] = None
+    temperature_unit: Optional[str] = None
+    speed_unit:       Optional[str] = None
+    pressure_unit:    Optional[str] = None
 
 
 @_pub.put("/me")
@@ -1635,6 +1733,12 @@ async def update_me_pub(body: MeUpdateBody, x_pub_token: Optional[str] = Header(
         if body.currency not in VALID_CURRENCIES:
             raise HTTPException(400, detail="Invalid currency")
         fields.append("currency=?"); vals.append(body.currency)
+    for unit_column, allowed in VALID_UNITS.items():
+        value = getattr(body, unit_column)
+        if value is not None:
+            if value not in allowed:
+                raise HTTPException(400, detail=f"Invalid {unit_column}")
+            fields.append(f"{unit_column}=?"); vals.append(value)
     if fields:
         vals.append(u["id"])
         with _db() as conn:

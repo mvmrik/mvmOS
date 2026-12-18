@@ -527,6 +527,19 @@ const Settings = (() => {
             </div>
 
             <div class="settings-section">
+              <div class="settings-section-title">${t('regional_units')}</div>
+              ${[['temperature', 'regional_temperature_unit'], ['speed', 'regional_speed_unit'], ['pressure', 'regional_pressure_unit']].map(([kind, label]) => `
+              <div class="settings-row">
+                <label>${t(label)}</label>
+                <select id="s-${kind}-unit">
+                  ${mvmOS.units.choices(kind).map(c =>
+                    `<option value="${c.value}" ${mvmOS.units.preferences()[kind] === c.value ? 'selected' : ''}>${c.label}</option>`
+                  ).join('')}
+                </select>
+              </div>`).join('')}
+            </div>
+
+            <div class="settings-section">
               <div class="settings-section-title">${t('regional_title')}</div>
 
               <div class="settings-row">
@@ -1475,6 +1488,9 @@ const Settings = (() => {
           week_starts: body.querySelector('input[name="week_starts"]:checked').value,
           language:    body.querySelector('#s-language').value,
           currency:    body.querySelector('#s-currency').value,
+          temperature_unit: body.querySelector('#s-temperature-unit').value,
+          speed_unit:  body.querySelector('#s-speed-unit').value,
+          pressure_unit: body.querySelector('#s-pressure-unit').value,
         });
       }, 400);
     };
@@ -1485,6 +1501,7 @@ const Settings = (() => {
     body.querySelector('#s-show-date').addEventListener('change', saveRegional);
     body.querySelector('#s-language').addEventListener('change', saveRegional);
     body.querySelector('#s-currency').addEventListener('change', saveRegional);
+    ['temperature', 'speed', 'pressure'].forEach(kind => body.querySelector(`#s-${kind}-unit`).addEventListener('change', saveRegional));
 
     // File Manager — instant
     body.querySelector('#s-fm-hidden').addEventListener('change', e => {
@@ -2616,17 +2633,48 @@ const Settings = (() => {
     await saveSettings({ ...currentSettings, ...partial });
   }
 
+  // Apps that offer a live wallpaper (mvmOS.registerSurface), in the language of the desktop.
+  function _liveWallpaperApps() {
+    const surfaces = window.mvmOS?.surfaces?.() || {};
+    return Object.keys(surfaces).filter(id => surfaces[id].wallpaper).map(id => {
+      const app = window.mvmOS?._apps?.[id];
+      return { id, name: app?.name || id, icon: app?.icon || '🖥' };
+    });
+  }
+
+  function _buildWallpaperAppSettings(container, apps) {
+    if (!apps.length) {
+      container.innerHTML = `<div style="font-size:.85rem;color:var(--text-dim)">${t('wp_app_none')}</div>`;
+      return;
+    }
+    const current = apps.some(a => a.id === currentSettings.wp_app) ? currentSettings.wp_app : apps[0].id;
+    container.innerHTML = `
+      <div class="settings-row">
+        <span style="font-size:.85rem">${t('wp_app_choose')}</span>
+        <select class="s-input wp-app-select" style="width:200px;font-size:.82rem">
+          ${apps.map(a => `<option value="${a.id}" ${a.id === current ? 'selected' : ''}>${a.icon} ${a.name}</option>`).join('')}
+        </select>
+      </div>`;
+    container.querySelector('.wp-app-select').addEventListener('change', async e => {
+      await _saveWp({ wp_app: e.target.value });
+      window.dispatchEvent(new Event('wallpaper-changed'));
+    });
+  }
+
   async function initWallpaper(body) {
     const accordion = body.querySelector('#wp-accordion');
     if (!accordion) return;
     if (!Object.keys(currentSettings).length) await loadSettings();
     accordion.innerHTML = '';
     const activeType = currentSettings.wp_type || 'logo';
+    const liveApps = _liveWallpaperApps();
     const types = [
       { id: 'logo',   label: t('wp_type_logo'),   icon: '🖥' },
       { id: 'static', label: t('wp_type_static'),  icon: '🖼' },
       { id: 'folder', label: t('wp_type_folder'),  icon: '🎞' },
+      ...(liveApps.length || activeType === 'app' ? [{ id: 'app', label: t('wp_type_app'), icon: '🌦' }] : []),
     ];
+    const hasBody = id => id === 'static' || id === 'folder' || id === 'app';
     types.forEach(tp => {
       const isActive = activeType === tp.id;
       const item = document.createElement('div');
@@ -2637,22 +2685,25 @@ const Settings = (() => {
           <span style="flex:1;font-size:.9rem;font-weight:500">${tp.label}</span>
           ${isActive ? `<span style="font-size:.75rem;color:var(--accent);font-weight:600">${t('ss_active')}</span>` : `<button class="s-btn s-btn-sm wp-select-btn">${t('ss_select')}</button>`}
         </div>
-        <div class="wp-acc-body" style="display:${(tp.id === 'static' || tp.id === 'folder') && isActive ? 'block' : 'none'};padding:10px 14px;border-top:1px solid var(--border);background:var(--bg)"></div>
+        <div class="wp-acc-body" style="display:${hasBody(tp.id) && isActive ? 'block' : 'none'};padding:10px 14px;border-top:1px solid var(--border);background:var(--bg)"></div>
       `;
       const header = item.querySelector('.wp-acc-header');
       const bodyEl = item.querySelector('.wp-acc-body');
       const selectBtn = item.querySelector('.wp-select-btn');
       if (tp.id === 'static') _buildWallpaperStaticSettings(bodyEl);
       else if (tp.id === 'folder') _buildWallpaperFolderSettings(bodyEl);
+      else if (tp.id === 'app') _buildWallpaperAppSettings(bodyEl, liveApps);
       if (selectBtn) {
         selectBtn.addEventListener('click', async e => {
           e.stopPropagation();
-          await _saveWp({ wp_type: tp.id });
+          await _saveWp(tp.id === 'app'
+            ? { wp_type: 'app', wp_app: liveApps.some(a => a.id === currentSettings.wp_app) ? currentSettings.wp_app : liveApps[0]?.id || '' }
+            : { wp_type: tp.id });
           window.dispatchEvent(new Event('wallpaper-changed'));
           initWallpaper(body);
         });
       }
-      if ((tp.id === 'static' || tp.id === 'folder') && isActive) {
+      if (hasBody(tp.id) && isActive) {
         header.addEventListener('click', () => {
           bodyEl.style.display = bodyEl.style.display === 'none' ? 'block' : 'none';
         });

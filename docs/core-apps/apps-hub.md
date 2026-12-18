@@ -37,6 +37,12 @@ An app whose public endpoint only answers requests from another page, such as st
 
 The Clipboard is a built-in app with a public page of its own, so it appears in this directory as soon as the administrator enables it. It lets a profile move text, photos and files between a phone and the computer; see [[Clipboard]].
 
+## Units and live tiles
+
+A profile can choose its own units for temperature, wind speed and pressure in its settings; the choice takes priority over the installation default on that profile's pages and in apps that show these values.
+
+An app can show a small live value on its tile in the profile's home screen, for example today's weather or the number of events still ahead, in place of its usual icon. A value that is still being brought up to date appears slightly faded with a small spinner and refreshes by itself within moments. Only apps on the profile's home screen that the profile may open are asked, and only while the profile has Apps Hub open. The red badge on a tile is separate and still counts notifications.
+
 ## Each profile chooses its own home screen
 
 The public portal has two views of the same list. **Apps** is the profile’s own home screen; **Store** is everything the administrator has published and made available to this profile, grouped by category, with a description for each app. Search in Store finds apps across all categories. Adding an app from the Store puts it on the home screen, removing it takes it off again.

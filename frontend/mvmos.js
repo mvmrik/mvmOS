@@ -400,6 +400,84 @@ var mvmOS = (() => {
     else if (def.type === 'desktop') _mountDesktopWidget(def);
   }
 
+  // ── App surfaces (widget and live wallpaper offered by an installed app) ───
+  // An app's main.js calls mvmOS.registerSurface(appId, {widget, wallpaper}).
+  //   widget:    {sizes?, defaultSize?, aspect?, mount(container, {mode:'widget', size}) -> {destroy()}}
+  //   wallpaper: {mount(container, {mode:'wallpaper', reducedMotion}) -> {destroy(), pause?(), resume?()}}
+  // Core owns where it goes and when it is mounted; the app only draws into the container.
+  // A desktop widget placed from an app is stored as a row `app.<appId>` in the widgets table.
+  const _surfaces = {};
+  const _appWidgetRows = new Set();
+  const APP_WIDGET = 'app.';
+
+  function registerSurface(appId, def) {
+    if (!appId || !def || (!def.widget && !def.wallpaper)) { console.warn('mvmOS.registerSurface: missing app id or surface'); return; }
+    _surfaces[appId] = def;
+    _syncAppWidgets();
+    window.dispatchEvent(new CustomEvent('surfaces-changed', { detail: { appId } }));
+  }
+
+  function _openApp(id) { const a = _apps[id]; if (a) _launchApp(id, a); }
+
+  function _surfaceApp(appId) {
+    const meta = _apps[appId] || {};
+    const stored = _pluginsCache.find(p => p.id === appId) || {};
+    return { name: meta.name || stored.name || appId, icon: meta.icon || stored.icon || '🔲' };
+  }
+
+  function _appWidgetDef(appId) {
+    const surface = _surfaces[appId].widget;
+    const info = _surfaceApp(appId);
+    return {
+      id: APP_WIDGET + appId,
+      name: info.name,
+      icon: info.icon,
+      type: 'desktop',
+      appId,
+      defaultX: 20,
+      defaultY: 80,
+      sizes: surface.sizes || ['s', 'm', 'l'],
+      defaultSize: surface.defaultSize || 'm',
+      init(body, size) {
+        const seq = (body._surfaceSeq = (body._surfaceSeq || 0) + 1);
+        body._surface?.destroy?.();
+        body._surface = null;
+        const width = WIDGET_SIZE_WIDTHS[size] || WIDGET_SIZE_WIDTHS.m;
+        body.style.cssText = `position:relative;overflow:hidden;width:${width}px;height:${Math.round(width / (surface.aspect || 1))}px;border-radius:var(--radius);background:var(--surface);color:var(--text)`;
+        Promise.resolve(surface.mount(body, { mode: 'widget', size })).then(handle => {
+          if (seq !== body._surfaceSeq || !body.isConnected) handle?.destroy?.();
+          else body._surface = handle;
+        }).catch(e => console.error('mvmOS: app widget', appId, e));
+      },
+    };
+  }
+
+  function _syncAppWidgets() {
+    for (const id of _appWidgetRows) {
+      const appId = id.slice(APP_WIDGET.length);
+      if (_surfaces[appId]?.widget && !_widgets[id]) registerWidget(_appWidgetDef(appId));
+    }
+  }
+
+  async function addAppWidget(appId) {
+    if (!_surfaces[appId]?.widget) return false;
+    const res = await fetch('/api/widgets/app', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ app_id: appId }),
+    });
+    if (!res.ok) return false;
+    _appWidgetRows.add(APP_WIDGET + appId);
+    _syncAppWidgets();
+    return true;
+  }
+
+  async function removeAppWidget(appId) {
+    const id = APP_WIDGET + appId;
+    const res = await fetch(`/api/widgets/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (!res.ok) return false;
+    _removeWidget(id);
+    return true;
+  }
+
   function _getTaskbarWidgetsEl() {
     let el = document.getElementById('taskbar-widgets');
     if (!el) {
@@ -547,6 +625,17 @@ var mvmOS = (() => {
     titlebar.className = 'widget-titlebar';
     titlebar.innerHTML = `<span class="widget-title">${def.icon || ''} ${def.name || def.id}</span><button class="widget-close-btn window-btn close">✕</button>`;
     wrap.appendChild(titlebar);
+    // A widget that belongs to an app opens it from the name in the header.
+    let moved = false;
+    if (def.appId) {
+      const title = titlebar.querySelector('.widget-title');
+      title.classList.add('widget-title-link');
+      title.addEventListener('click', e => {
+        if (moved) return;
+        e.stopPropagation();
+        _openApp(def.appId);
+      });
+    }
 
     // body for widget content
     const body = document.createElement('div');
@@ -586,6 +675,7 @@ var mvmOS = (() => {
     titlebar.addEventListener('mousedown', e => {
       if (e.button !== 0 || e.target.closest('button')) return;
       dragging = true;
+      moved = false;
       ox = e.clientX - wrap.offsetLeft;
       oy = e.clientY - wrap.offsetTop;
       wrap.style.zIndex = 50;
@@ -593,6 +683,7 @@ var mvmOS = (() => {
     });
     document.addEventListener('mousemove', e => {
       if (!dragging) return;
+      moved = true;
       const nx = Math.max(0, Math.min(e.clientX - ox, window.innerWidth - wrap.offsetWidth));
       const ny = Math.max(0, Math.min(e.clientY - oy, window.innerHeight - wrap.offsetHeight - 40));
       wrap.style.left = nx + 'px';
@@ -658,6 +749,10 @@ var mvmOS = (() => {
   }
 
   function _removeWidget(id) {
+    const body = document.querySelector(`[data-desktop-widget="${id}"] .widget-body`);
+    if (body) { body._surfaceSeq = (body._surfaceSeq || 0) + 1; body._surface?.destroy?.(); }
+    _appWidgetRows.delete(id);
+    window.dispatchEvent(new CustomEvent('surfaces-changed', { detail: { appId: id.startsWith(APP_WIDGET) ? id.slice(APP_WIDGET.length) : null } }));
     delete _widgets[id];
     document.querySelector(`[data-widget-id="${id}"]`)?.remove();
     document.querySelector(`[data-desktop-widget="${id}"]`)?.remove();
@@ -695,6 +790,10 @@ var mvmOS = (() => {
           onSizeChange();
         }});
       });
+    }
+    if (def.appId) {
+      if (items.length) items.push(null);
+      items.push({ label: t('wstore_ctx_open_app'), action: () => _openApp(def.appId) });
     }
     // Custom developer items
     if (Array.isArray(def.contextMenu)) {
@@ -780,7 +879,11 @@ var mvmOS = (() => {
     try {
       const res = await fetch('/api/widgets');
       const widgets = await res.json();
-      for (const w of widgets) await _loadWidget(w.id);
+      for (const w of widgets) {
+        if (w.id.startsWith(APP_WIDGET)) _appWidgetRows.add(w.id);
+        else await _loadWidget(w.id);
+      }
+      _syncAppWidgets();
     } catch (e) { console.error('mvmOS: failed to load widgets', e); }
   }
 
@@ -1551,6 +1654,11 @@ var mvmOS = (() => {
   const _api = {
     registerApp,
     registerWidget,
+    registerSurface,
+    addAppWidget,
+    removeAppWidget,
+    surfaces: () => _surfaces,
+    appWidgetPlaced: appId => _appWidgetRows.has(APP_WIDGET + appId),
     onResources,
     system: _sdk.system,
     fs: _sdk.fs,

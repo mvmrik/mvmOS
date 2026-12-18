@@ -733,6 +733,8 @@ html, body {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.widget-title-link { cursor: pointer; }
+.widget-title-link:hover { color: var(--text); text-decoration: underline; }
 .widget-close-btn {
   width: 16px !important;
   height: 16px !important;

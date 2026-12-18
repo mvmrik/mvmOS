@@ -11,7 +11,7 @@ Settings covers language and regional preferences, wallpaper, display choices, s
 
 ## Widgets and themes
 
-[[App Store]] can manage widget and theme stores alongside application stores. Widgets extend the desktop or taskbar experience; themes change the visual presentation. On mobile, widgets are presented on a dedicated widgets page rather than crowding the desktop.
+[[App Store]] can manage widget and theme stores alongside application stores. Widgets extend the desktop or taskbar experience; themes change the visual presentation. An installed app can also offer a widget and a live wallpaper of its own. These need no download: they appear in **App Store → mvmOS Widgets → Apps** with an Add button, and in **Settings → Wallpaper** as a live theme. Such a widget shows the same data as the app for the signed-in Apps Hub profile. Its header carries the app's name; dragging the header moves the widget, while clicking the name or choosing **Open app** in the context menu opens the app. On mobile, widgets are presented on a dedicated widgets page rather than crowding the desktop.
 
 ## Extensions and plugins
 
