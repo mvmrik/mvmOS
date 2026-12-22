@@ -525,6 +525,11 @@ def _premium_backend_dir(app_id: str) -> str:
     return os.path.join(os.path.dirname(__file__), "apps", app_id, "premium")
 
 
+def _premium_present(app_id: str) -> bool:
+    """True if this app's premium build is on disk in either location."""
+    return any(os.path.isdir(d) for d in (_premium_app_dir(app_id), _premium_backend_dir(app_id)))
+
+
 def clear_premium_dir(app_id: str) -> None:
     """Wipe the premium build from both possible locations so a stale build can
     never sit next to code it was not made for. Called before every fresh
@@ -690,7 +695,7 @@ async def _check_app_content(app_id: str) -> dict:
     try:
         found = await download_premium(app_id)
         entry["available"] = found
-        entry["delivered"] = bool(found) and os.path.isdir(_premium_app_dir(app_id))
+        entry["delivered"] = bool(found) and _premium_present(app_id)
         entry["error"] = None
     except PermissionError:
         entry["available"] = True
@@ -750,7 +755,7 @@ def _content_status_payload() -> dict:
             # Never checked (app installed before this feature existed, or
             # before the first sync ran) — fall back to a live filesystem
             # look rather than showing an indefinite unknown state.
-            delivered = os.path.isdir(_premium_app_dir(app_id))
+            delivered = _premium_present(app_id)
             entry = {"available": delivered, "delivered": delivered, "checked_at": None, "error": None}
         else:
             # Trust the recorded "available" (does this app even have
@@ -758,7 +763,7 @@ def _content_status_payload() -> dict:
             # filesystem right now — something else could have removed it
             # since the last check.
             entry = dict(entry)
-            entry["delivered"] = bool(entry.get("available")) and os.path.isdir(_premium_app_dir(app_id))
+            entry["delivered"] = bool(entry.get("available")) and _premium_present(app_id)
         if entry.get("available"):
             apps.append({"app_id": app_id, "name": names.get(app_id, app_id), **entry})
     for name in CORE_PREMIUM_MODULES:

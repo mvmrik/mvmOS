@@ -25,6 +25,8 @@ Settings collects system-level configuration in one desktop window. Its home scr
 
 When External APIs are available, the owner can create tokens for built-in APIs. A token is shown only once, can be restricted to selected functions, and can be deleted immediately if it is no longer needed. Store apps that the owner opens to external APIs can instead be used by Apps Hub profiles: each profile creates and manages its own restricted tokens from the API tab on the public Apps Hub page. Tokens are sent in an `Authorization: Bearer` header and never in an address.
 
+The same functions and tokens are also offered as an MCP server, so an AI client such as Claude Code or Claude Desktop can use the apps that were opened to external APIs. The address is `/pub/api/v1/mcp` for all of them or `/pub/api/v1/mcp/<app>` for one app, and the token goes in the `Authorization: Bearer` header or in `X-Api-Key`. An app appears only after it was opened here. An administrator can also describe an own app, such as a Laravel project, with web requests or commands as its tools, at `/pub/api/v1/mcp/c/<name>`. The mvmAI app manages the addresses and tokens in its MCP server tab.
+
 ## Administrator confirmation
 
 System changes, user administration, Core updates and creating, downloading or deleting backups require server-checked administrator rights. A sudo user confirms their own password and the confirmation lasts for fifteen minutes without use. Apps can open a Settings category directly; it opens the category’s first tab, while a matching tab id takes precedence.

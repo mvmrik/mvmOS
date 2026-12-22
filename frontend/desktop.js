@@ -7,7 +7,7 @@ const Desktop = (() => {
 
   function isMobile() { return window.innerWidth < 768; }
 
-  // Each window remembers its last size/position automatically, kept in
+  // Each window remembers its normal geometry and maximized state, kept in
   // localStorage so it only applies to this browser — never synced, never part
   // of any app's own settings. (Entries keep the old `pinned` flag, so
   // positions pinned by hand before this became automatic still apply.)
@@ -20,16 +20,14 @@ const Desktop = (() => {
   function _clearPinnedGeom(id) {
     try { localStorage.removeItem('mvmos_win_geom_' + id); } catch (e) {}
   }
-  function _writePinnedGeom(id, el) {
+  function _writePinnedGeom(id, el, maximized = false) {
     if (el.dataset.maximized) return;
     try {
-      // Read actual pixel geometry rather than el.style, which can hold
-      // non-pixel values (e.g. width:100% while maximized) that parseInt()
-      // would truncate into a tiny, wrong size on the next open.
+      // Capture the normal bounds in pixels before entering maximized mode.
       const r = el.getBoundingClientRect();
       localStorage.setItem('mvmos_win_geom_' + id, JSON.stringify({
         pinned: true, left: Math.round(r.left) + 'px', top: Math.round(r.top) + 'px',
-        width: Math.round(r.width) + 'px', height: Math.round(r.height) + 'px',
+        width: Math.round(r.width) + 'px', height: Math.round(r.height) + 'px', maximized,
       }));
     } catch (e) {}
   }
@@ -672,6 +670,7 @@ const Desktop = (() => {
 
     const mobile = isMobile();
     const mobileFullscreen = mobile && window._vosSettings?.mobile_fullscreen !== false;
+    const pinnedGeom = mobile ? null : _readPinnedGeom(pinId);
     // Apps Hub apps show the signed-in profile in the title bar; its menu also
     // carries the app's settings, so the gear is only kept for the other apps.
     const hubProfile = !mobile && !!_appDef?.requires_apphub && typeof AppHub !== 'undefined';
@@ -684,7 +683,6 @@ const Desktop = (() => {
         el.style.cssText = 'position:fixed;left:0;top:0;width:100vw;height:calc(100vh - 44px);z-index:8000;overflow:hidden';
       }
     } else {
-      const pinnedGeom = _readPinnedGeom(pinId);
       if (pinnedGeom) {
         const pw = Math.min(parseInt(pinnedGeom.width) || width, window.innerWidth - 20);
         const ph = Math.min(parseInt(pinnedGeom.height) || height, window.innerHeight - 64);
@@ -700,6 +698,7 @@ const Desktop = (() => {
         el.style.cssText = `left:${cx}px;top:${cy}px;width:${width}px;height:${height}px`;
       }
     }
+    if (pinnedGeom?.maximized === true) setWindowMaximized(el, true);
 
     el.innerHTML = `
       ${mobileFullscreen
@@ -781,7 +780,15 @@ const Desktop = (() => {
 
     el.querySelector('.wbtn-close')?.addEventListener('click', () => closeWindow(id));
     el.querySelector('.wbtn-min')?.addEventListener('click', () => toggleMinimize(id));
-    el.querySelector('.wbtn-max')?.addEventListener('click', () => { toggleMaximize(el); });
+    el.querySelector('.wbtn-max')?.addEventListener('click', () => {
+      if (el.dataset.maximized) {
+        setWindowMaximized(el, false);
+        saveGeom();
+      } else {
+        _writePinnedGeom(pinId, el, true);
+        setWindowMaximized(el, true);
+      }
+    });
 
     const onTopBtn = el.querySelector('.wbtn-ontop');
     if (onTopBtn) {
@@ -828,7 +835,7 @@ const Desktop = (() => {
 
     const resetGeom = () => {
       _clearPinnedGeom(pinId);
-      if (el.dataset.maximized) toggleMaximize(el);
+      if (el.dataset.maximized) setWindowMaximized(el, false);
       const w = Math.min(defaultGeom.width, window.innerWidth - 20);
       const h = Math.min(defaultGeom.height, window.innerHeight - 64);
       el.style.left = Math.max(20, (window.innerWidth - w) / 2) + 'px';
@@ -1085,11 +1092,8 @@ const Desktop = (() => {
     }
   }
 
-  function toggleMaximize(el) {
-    if (el.dataset.maximized) {
-      Object.assign(el.style, JSON.parse(el.dataset.origStyle));
-      delete el.dataset.maximized;
-    } else {
+  function setWindowMaximized(el, maximized) {
+    if (maximized) {
       el.dataset.origStyle = JSON.stringify({ left: el.style.left, top: el.style.top, width: el.style.width, height: el.style.height });
       // Resetting cssText also drops the stacking order, which sent the window
       // behind every other open one, so it is kept.
@@ -1097,6 +1101,9 @@ const Desktop = (() => {
       el.style.cssText = 'left:0;top:0;width:100%;height:100%';
       if (z) el.style.zIndex = z;
       el.dataset.maximized = '1';
+    } else {
+      Object.assign(el.style, JSON.parse(el.dataset.origStyle));
+      delete el.dataset.maximized;
     }
   }
 

@@ -35,7 +35,7 @@ import re
 import sys
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -336,7 +336,8 @@ def _profile(x_pub_token: Optional[str]) -> str:
 async def pub_tokens(x_pub_token: Optional[str] = Header(default=None)):
     mod = _require_public()
     uid = _profile(x_pub_token)
-    return JSONResponse({"apps": mod.allowed_apps("store"), "tokens": mod.list_tokens("hub", uid)})
+    return JSONResponse({"apps": mod.allowed_apps("store"), "tokens": mod.list_tokens("hub", uid),
+                         "is_admin": mod._is_admin(uid)})
 
 
 @pub_router.post("/tokens")
@@ -361,6 +362,52 @@ async def pub_delete_token(token_id: int, x_pub_token: Optional[str] = Header(de
     return JSONResponse({"ok": True})
 
 
+# Own apps (an administrator's custom MCP server). The definitions and what
+# they run live in the premium module; these only hand the request over.
+
+@pub_router.get("/custom")
+async def pub_custom_list(x_pub_token: Optional[str] = Header(default=None)):
+    mod = _require_public()
+    uid = _profile(x_pub_token)
+    return JSONResponse({"custom": _call(mod.custom_list, uid)})
+
+
+@pub_router.post("/custom")
+async def pub_custom_create(body: dict = Body(...), x_pub_token: Optional[str] = Header(default=None)):
+    mod = _require_public()
+    uid = _profile(x_pub_token)
+    return JSONResponse(_call(mod.custom_save, uid, body))
+
+
+@pub_router.post("/custom/test")
+async def pub_custom_test(body: dict = Body(...), x_pub_token: Optional[str] = Header(default=None)):
+    mod = _require_public()
+    uid = _profile(x_pub_token)
+    try:
+        return JSONResponse(await mod.custom_test(
+            uid, body.get("definition"), str(body.get("tool") or ""), body.get("args") or {},
+            bool(body.get("confirmed"))))
+    except (ApiError, ValueError) as e:
+        raise HTTPException(400, str(e))
+    except LookupError:
+        raise HTTPException(404)
+
+
+@pub_router.put("/custom/{cid}")
+async def pub_custom_update(cid: int, body: dict = Body(...), x_pub_token: Optional[str] = Header(default=None)):
+    mod = _require_public()
+    uid = _profile(x_pub_token)
+    return JSONResponse(_call(mod.custom_save, uid, body, cid))
+
+
+@pub_router.delete("/custom/{cid}")
+async def pub_custom_delete(cid: int, x_pub_token: Optional[str] = Header(default=None)):
+    mod = _require_public()
+    uid = _profile(x_pub_token)
+    _call(mod.custom_delete, uid, cid)
+    return JSONResponse({"ok": True})
+
+
 # ── The API itself (/pub/api/v1) ──────────────────────────────────
 # Under /pub/ so it is reachable on a public-only server too. It never uses a
 # session cookie: the token in the Authorization header is the only identity.
@@ -378,6 +425,32 @@ async def gateway_describe(request: Request):
     if not mod or not mod.is_available():
         return _unavailable()
     return await mod.describe(request)
+
+
+# MCP, the same functions and tokens in the protocol AI clients speak. These
+# are declared before /{app_id}/{name} so "mcp" is never taken for an app.
+@gateway_router.api_route("/mcp", methods=["GET", "POST", "DELETE"])
+async def gateway_mcp(request: Request):
+    mod = _premium()
+    if not mod or not mod.is_available():
+        return _unavailable()
+    return await mod.mcp(request, None)
+
+
+@gateway_router.api_route("/mcp/c/{slug}", methods=["GET", "POST", "DELETE"])
+async def gateway_mcp_custom(slug: str, request: Request):
+    mod = _premium()
+    if not mod or not mod.is_available():
+        return _unavailable()
+    return await mod.mcp(request, None, slug if _SAFE_ID.match(slug or "") else "-")
+
+
+@gateway_router.api_route("/mcp/{app_id}", methods=["GET", "POST", "DELETE"])
+async def gateway_mcp_app(app_id: str, request: Request):
+    mod = _premium()
+    if not mod or not mod.is_available():
+        return _unavailable()
+    return await mod.mcp(request, app_id if _SAFE_ID.match(app_id or "") else "-")
 
 
 @gateway_router.post("/{app_id}/{name}")
