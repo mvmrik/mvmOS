@@ -51,12 +51,12 @@ window.ExtApiTokens = (() => {
       container.innerHTML = `<div style="color:${C.dim};font-size:.85rem">${esc(tr('loading'))}</div>`;
       let state;
       try { state = await api('/tokens'); }
-      catch (e) { container.innerHTML = `<div style="color:#e05555;font-size:.85rem">${esc(e.message)}</div>`; return; }
+      catch (e) { container.innerHTML = `<div style="color:${C.text};font-size:.85rem;padding:8px 10px;border-radius:6px;border-left:3px solid var(--red,#e05555);background:color-mix(in srgb,var(--red,#e05555) 14%,transparent)">${esc(e.message)}</div>`; return; }
       const apps = state.apps || [];
       const names = Object.fromEntries(apps.map(a => [a.id, a]));
       const rows = (state.tokens || []).map(tk => {
         const scope = Object.entries(tk.scopes || {}).map(([id, fns]) =>
-          `${esc(names[id]?.icon || '')} ${esc(names[id]?.name || id)} <span style="color:${C.dim}">(${fns.length})</span>`).join(', ');
+          `${esc(names[id]?.icon || '')} ${esc(names[id]?.name || id)} <span style="color:${C.dim}">(${fns === '*' ? esc(tr('extapi_level_full')) : fns === 'read' ? esc(tr('extapi_level_read')) : fns.length})</span>`).join(', ');
         return `
           <div style="display:flex;gap:12px;align-items:flex-start;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:${C.surface2}">
             <div style="flex:1;min-width:0">
@@ -102,13 +102,28 @@ window.ExtApiTokens = (() => {
     // Checking an app gives it the chosen level (everything or read only); the
     // functions of one app are picked only when asked, in a dialog of its own.
     function editor(apps, token) {
-      const picked = {};       // app id -> Set of function names
-      for (const [id, fns] of Object.entries(token?.scopes || {})) picked[id] = new Set(fns);
+      const picked = {};       // app id -> Set of function names chosen by hand
+      const follow = {};       // app id -> '*' (every function, now and later) or 'read' (every read-only one)
       const byId = Object.fromEntries(apps.map(a => [a.id, a]));
       const readOf = a => a.functions.filter(f => f.access === 'read').map(f => f.name);
       const allOf = a => a.functions.map(f => f.name);
       let level = 'all';
       const levelFns = a => level === 'read' ? readOf(a) : allOf(a);
+      // A token that follows an app has no list of names: what the app has
+      // today and what it gets later is what the token may call.
+      for (const [id, fns] of Object.entries(token?.scopes || {})) {
+        const a = byId[id];
+        if (fns === '*' || fns === 'read') { follow[id] = fns; continue; }
+        // A token saved with every function of an app is one that follows it.
+        if (a && a.functions.length && allOf(a).every(n => fns.includes(n))) follow[id] = '*';
+        else picked[id] = new Set(fns);
+      }
+      const chosenOf = a => follow[a.id] === '*' ? new Set(allOf(a)) : follow[a.id] === 'read' ? new Set(readOf(a)) : (picked[a.id] || new Set());
+      const unpick = id => { delete picked[id]; delete follow[id]; };
+      const pickLevel = a => {
+        delete picked[a.id]; delete follow[a.id];
+        if (levelFns(a).length) follow[a.id] = level === 'read' ? 'read' : '*';
+      };
 
       container.innerHTML = `
         <div style="display:flex;flex-direction:column;gap:12px">
@@ -126,7 +141,7 @@ window.ExtApiTokens = (() => {
           ${apps.length > 8 ? `<input data-search placeholder="${esc(tr('extapi_search_apps'))}"
             style="background:${C.surface2};border:1px solid var(--border);border-radius:6px;padding:7px 10px;color:${C.text};font-size:.84rem;width:100%;box-sizing:border-box">` : ''}
           <div data-apps style="display:flex;flex-direction:column;gap:4px"></div>
-          <div data-err style="color:#e05555;font-size:.8rem" hidden></div>
+          <div data-err style="color:${C.text};font-size:.82rem;padding:8px 10px;border-radius:6px;border-left:3px solid var(--red,#e05555);background:color-mix(in srgb,var(--red,#e05555) 14%,transparent)" hidden></div>
           <div style="display:flex;gap:8px;justify-content:flex-end">
             <button data-cancel style="${btn()}">${esc(tr('cancel'))}</button>
             <button data-save style="${btn(true)}">${esc(tr(token ? 'save' : 'extapi_token_create'))}</button>
@@ -136,11 +151,10 @@ window.ExtApiTokens = (() => {
       const search = container.querySelector('[data-search]');
 
       const status = a => {
+        if (follow[a.id] === '*') return tr('extapi_level_full');
+        if (follow[a.id] === 'read') return tr('extapi_level_read');
         const set = picked[a.id];
         if (!set || !set.size) return '';
-        if (set.size === a.functions.length) return tr('extapi_level_full');
-        const reads = readOf(a);
-        if (set.size === reads.length && reads.every(n => set.has(n))) return tr('extapi_level_read');
         return tr('extapi_level_custom', { n: set.size, total: a.functions.length });
       };
       const paintLevel = () => container.querySelectorAll('[data-level]').forEach(b => {
@@ -149,7 +163,7 @@ window.ExtApiTokens = (() => {
       const drawApps = () => {
         const q = (search?.value || '').trim().toLowerCase();
         list.innerHTML = apps.filter(a => !q || a.name.toLowerCase().includes(q) || a.id.includes(q)).map(a => {
-          const on = !!picked[a.id]?.size;
+          const on = !!(follow[a.id] || picked[a.id]?.size);
           return `
             <div data-app="${esc(a.id)}" style="display:flex;gap:10px;align-items:center;padding:6px 10px;border:1px solid ${on ? 'var(--accent)' : 'var(--border)'};border-radius:8px;background:${C.surface2}">
               <label style="display:flex;gap:8px;align-items:center;flex:1;min-width:0;cursor:pointer;font-size:.86rem">
@@ -163,12 +177,11 @@ window.ExtApiTokens = (() => {
         list.querySelectorAll('[data-app]').forEach(row => {
           const a = byId[row.dataset.app];
           row.querySelector('[data-check]').onchange = e => {
-            if (!e.target.checked) { delete picked[a.id]; drawApps(); return; }
-            const fns = levelFns(a);
+            if (!e.target.checked) { unpick(a.id); drawApps(); return; }
             // An app with nothing to read cannot be given read-only access,
             // so its functions are picked by hand instead.
-            if (!fns.length) { e.target.checked = false; pickFunctions(a); return; }
-            picked[a.id] = new Set(fns);
+            if (!levelFns(a).length) { e.target.checked = false; pickFunctions(a); return; }
+            pickLevel(a);
             drawApps();
           };
           row.querySelector('[data-fns]').onclick = () => pickFunctions(a);
@@ -176,7 +189,7 @@ window.ExtApiTokens = (() => {
       };
 
       const pickFunctions = a => {
-        const set = picked[a.id] || new Set();
+        const set = chosenOf(a);
         const ov = overlay(`
           <div style="font-weight:700">${esc(a.icon)} ${esc(a.name)}</div>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
@@ -188,7 +201,7 @@ window.ExtApiTokens = (() => {
             <label style="display:flex;gap:8px;align-items:flex-start;font-size:.8rem;cursor:pointer;line-height:1.4">
               <input type="checkbox" data-fn="${esc(f.name)}" data-access="${esc(f.access)}" ${set.has(f.name) ? 'checked' : ''} style="margin-top:2px">
               <span style="min-width:0"><code>${esc(f.name)}</code>
-                <span style="font-size:.7rem;padding:0 5px;border-radius:4px;border:1px solid var(--border);color:${f.access === 'read' ? '#55b971' : '#e0a040'}">${esc(tr(f.access === 'read' ? 'extapi_access_read' : 'extapi_access_write'))}</span>
+                <span style="font-size:.7rem;padding:0 5px;border-radius:4px;border:1px solid var(--border);color:${f.access === 'read' ? 'var(--green,#1a7f37)' : 'var(--yellow,#9a6700)'}">${esc(tr(f.access === 'read' ? 'extapi_access_read' : 'extapi_access_write'))}</span>
                 ${f.summary ? `<span style="display:block;color:${C.dim}">${esc(f.summary)}</span>` : ''}</span>
             </label>`).join('')}
           </div>
@@ -203,7 +216,11 @@ window.ExtApiTokens = (() => {
         ov.querySelector('[data-cancel]').onclick = () => ov.remove();
         ov.querySelector('[data-ok]').onclick = () => {
           const fns = [...ov.querySelectorAll('[data-fn]:checked')].map(x => x.dataset.fn);
-          if (fns.length) picked[a.id] = new Set(fns); else delete picked[a.id];
+          unpick(a.id);
+          // Everything chosen means the app as it is and as it will be.
+          if (fns.length && fns.length === a.functions.length) follow[a.id] = '*';
+          else if (fns.length && fns.length === readOf(a).length && fns.every(n => readOf(a).includes(n))) follow[a.id] = 'read';
+          else if (fns.length) picked[a.id] = new Set(fns);
           ov.remove();
           drawApps();
         };
@@ -211,17 +228,13 @@ window.ExtApiTokens = (() => {
 
       container.querySelectorAll('[data-level]').forEach(b => b.onclick = () => {
         level = b.dataset.level;
-        for (const id of Object.keys(picked)) {
-          const fns = levelFns(byId[id]);
-          if (fns.length) picked[id] = new Set(fns); else delete picked[id];
-        }
+        for (const id of new Set([...Object.keys(picked), ...Object.keys(follow)])) pickLevel(byId[id]);
         paintLevel(); drawApps();
       });
       container.querySelectorAll('[data-sel]').forEach(b => b.onclick = () => {
         for (const a of apps) {
-          if (b.dataset.sel === 'none') { delete picked[a.id]; continue; }
-          const fns = levelFns(a);
-          if (fns.length) picked[a.id] = new Set(fns);
+          if (b.dataset.sel === 'none') { unpick(a.id); continue; }
+          pickLevel(a);
         }
         drawApps();
       });
@@ -234,6 +247,7 @@ window.ExtApiTokens = (() => {
         const name = container.querySelector('[data-name]').value.trim();
         const scopes = {};
         for (const [id, set] of Object.entries(picked)) if (set.size && byId[id]) scopes[id] = [...set];
+        for (const [id, mode] of Object.entries(follow)) if (byId[id]) scopes[id] = mode;
         const fail = msg => { err.textContent = msg; err.hidden = false; };
         if (!name) return fail(tr('extapi_error_name'));
         if (!Object.keys(scopes).length) return fail(tr('extapi_error_scopes'));
@@ -270,7 +284,7 @@ window.ExtApiTokens = (() => {
       const fnHtml = (a, f) => `
         <div style="border-top:1px solid var(--border);padding:10px 0;display:flex;flex-direction:column;gap:6px">
           <div style="font-size:.84rem"><code style="font-weight:700">${esc(f.name)}</code>
-            <span style="font-size:.7rem;padding:0 5px;border-radius:4px;border:1px solid var(--border);color:${f.access === 'read' ? '#55b971' : '#e0a040'}">${esc(tr(f.access === 'read' ? 'extapi_access_read' : 'extapi_access_write'))}</span></div>
+            <span style="font-size:.7rem;padding:0 5px;border-radius:4px;border:1px solid var(--border);color:${f.access === 'read' ? 'var(--green,#1a7f37)' : 'var(--yellow,#9a6700)'}">${esc(tr(f.access === 'read' ? 'extapi_access_read' : 'extapi_access_write'))}</span></div>
           ${f.description ? `<div style="font-size:.8rem;color:${C.dim};line-height:1.5;white-space:pre-line">${esc(f.description.replace(/([^\n])\n(?!\n)/g, '$1 '))}</div>` : ''}
           <div style="font-size:.78rem"><span style="color:${C.dim}">POST</span> <code style="user-select:all;word-break:break-all">${esc(`${endpoint}/${a.id}/${f.name}`)}</code></div>
           <div style="font-size:.78rem;line-height:1.6">${f.params.length ? f.params.map(p => `
@@ -318,7 +332,7 @@ window.ExtApiTokens = (() => {
     function showOnce(value) {
       const ov = overlay(`
         <div style="font-weight:700">${esc(tr('extapi_token_created_title'))}</div>
-        <div style="font-size:.84rem;line-height:1.5;color:#e0a040">${esc(tr('extapi_token_once'))}</div>
+        <div style="font-size:.84rem;line-height:1.5;color:${C.text};padding:8px 10px;border-radius:6px;border-left:3px solid var(--yellow,#e0a040);background:color-mix(in srgb,var(--yellow,#e0a040) 16%,transparent)">${esc(tr('extapi_token_once'))}</div>
         <input data-token readonly value="${esc(value)}"
           style="font-family:monospace;background:${C.surface2};border:1px solid var(--border);border-radius:6px;padding:8px 10px;color:${C.text};font-size:.82rem;width:100%;box-sizing:border-box">
         <div style="display:flex;gap:8px;justify-content:flex-end">
