@@ -4,8 +4,13 @@
 // apps and functions may be chosen; this only draws them.
 //
 // A token is shown once, right after it is made. Afterwards only its first
-// characters are known, so it can be renamed, have its rights changed, or be
-// deleted — a lost one is replaced by making a new one.
+// characters are known, so it can be renamed, have its rights or its validity
+// changed, or be deleted — a lost one is replaced by making a new one.
+//
+// A connection can also be made with an invitation instead: one address, usable
+// once, that an AI client (Claude Desktop, claude.ai) connects with by itself.
+// It has the same name, rights and validity as a token, and "New invitation"
+// cuts the old connection off and makes the address for the next one.
 
 window.ExtApiTokens = (() => {
   const tr = (key, vars) => (window.t ? window.t(key, vars) : key);
@@ -23,6 +28,55 @@ window.ExtApiTokens = (() => {
   function fmtDate(iso) {
     if (!iso) return tr('extapi_never');
     try { return new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }); } catch (_) { return iso; }
+  }
+
+  // The end date a validity choice stands for: undefined = leave as it is,
+  // "" = no end, otherwise an ISO date and time.
+  function endOf(choice, dateValue) {
+    if (choice === 'keep') return undefined;
+    if (choice === 'none') return '';
+    const d = new Date();
+    if (choice === 'custom') {
+      if (!dateValue) return null;
+      const e = new Date(dateValue + 'T23:59:59');
+      return isNaN(e) ? null : e.toISOString();
+    }
+    if (choice === '1w') d.setDate(d.getDate() + 7);
+    else if (choice === '1m') d.setMonth(d.getMonth() + 1);
+    else if (choice === '3m') d.setMonth(d.getMonth() + 3);
+    else if (choice === '1y') d.setFullYear(d.getFullYear() + 1);
+    return d.toISOString();
+  }
+
+  // The date for "valid until": the shared mvmOS date control (loaded on
+  // demand where the page does not have it yet), a native field only if that
+  // cannot be loaded. get() returns YYYY-MM-DD or "".
+  function datePicker(host) {
+    const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const tomorrow = new Date(Date.now() + 86400000);
+    const out = { get: () => '' };
+    const build = () => {
+      const dp = window.mvmOS && window.mvmOS.dateTimePicker;
+      if (dp) {
+        const p = dp.create(host, { type: 'date', required: true, label: tr('extapi_valid_custom'), min: iso(tomorrow) });
+        out.get = () => p.value || '';
+        out.open = () => p.open();
+      } else {
+        const i = document.createElement('input');
+        i.type = 'date'; i.min = iso(tomorrow);
+        i.style.cssText = `background:${C.surface2};border:1px solid var(--border);border-radius:6px;padding:8px 10px;color:${C.text};font-size:.88rem`;
+        host.appendChild(i);
+        out.get = () => i.value || '';
+      }
+    };
+    if (window.mvmOS && window.mvmOS.dateTimePicker) build();
+    else {
+      const sc = document.createElement('script');
+      sc.src = window.asset ? window.asset('/datetime-picker.js') : '/datetime-picker.js';
+      sc.onload = sc.onerror = build;
+      document.head.appendChild(sc);
+    }
+    return out;
   }
 
   function overlay(html) {
@@ -57,16 +111,25 @@ window.ExtApiTokens = (() => {
       const rows = (state.tokens || []).map(tk => {
         const scope = Object.entries(tk.scopes || {}).map(([id, fns]) =>
           `${esc(names[id]?.icon || '')} ${esc(names[id]?.name || id)} <span style="color:${C.dim}">(${fns === '*' ? esc(tr('extapi_level_full')) : fns === 'read' ? esc(tr('extapi_level_read')) : fns.length})</span>`).join(', ');
+        const invite = tk.method === 'oauth';
+        const validity = tk.expires_at
+          ? tr(tk.expired ? 'extapi_expired_label' : 'extapi_valid_until', { date: fmtDate(tk.expires_at) })
+          : tr('extapi_valid_noend');
+        const state = !invite ? '' : tk.status === 'waiting' ? tr('extapi_status_waiting', { date: fmtDate(tk.invite_expires) })
+          : tk.status === 'connected' ? tr('extapi_status_connected') : tr('extapi_status_closed');
         return `
           <div style="display:flex;gap:12px;align-items:flex-start;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:${C.surface2}">
             <div style="flex:1;min-width:0">
-              <div style="font-weight:600;font-size:.88rem;word-break:break-word">🔑 ${esc(tk.name)}</div>
-              <div style="font:.74rem monospace;color:${C.dim};margin-top:3px">${esc(tk.prefix)}…</div>
+              <div style="font-weight:600;font-size:.88rem;word-break:break-word">${invite ? '🔗' : '🔑'} ${esc(tk.name)}</div>
+              <div style="font:.74rem monospace;color:${C.dim};margin-top:3px">${invite ? esc(tr('extapi_badge_invite')) : esc(tk.prefix) + '…'}</div>
               <div style="font-size:.78rem;margin-top:5px;line-height:1.5">${scope || `<span style="color:${C.dim}">${esc(tr('extapi_token_no_rights'))}</span>`}</div>
+              ${state ? `<div style="font-size:.76rem;margin-top:4px">${esc(state)}</div>` : ''}
+              <div style="font-size:.76rem;margin-top:4px;${tk.expired ? 'color:var(--red,#e05555);font-weight:600' : `color:${C.dim}`}">${esc(validity)}</div>
               <div style="font-size:.74rem;color:${C.dim};margin-top:4px">${esc(tr('extapi_token_created'))}: ${esc(fmtDate(tk.created_at))} · ${esc(tr('extapi_token_last_used'))}: ${esc(fmtDate(tk.last_used_at))}</div>
             </div>
             <div style="display:flex;gap:6px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end">
               <button data-edit="${tk.id}" style="${btn()}">${esc(tr('extapi_token_edit'))}</button>
+              ${invite ? `<button data-reinvite="${tk.id}" style="${btn()}">${esc(tr('extapi_invite_new'))}</button>` : ''}
               <button data-del="${tk.id}" style="${btn(false, true)}">${esc(tr('extapi_token_delete'))}</button>
             </div>
           </div>`;
@@ -87,6 +150,15 @@ window.ExtApiTokens = (() => {
       container.querySelector('[data-docs]').onclick = () => docs(apps);
       container.querySelectorAll('[data-edit]').forEach(b => b.onclick = () =>
         editor(apps, state.tokens.find(x => x.id === +b.dataset.edit)));
+      container.querySelectorAll('[data-reinvite]').forEach(b => b.onclick = async () => {
+        const tk = state.tokens.find(x => x.id === +b.dataset.reinvite);
+        const ok = window.mvmOS?.confirm ? await window.mvmOS.confirm(tr('extapi_invite_new_confirm', { name: tk.name }))
+                                         : confirm(tr('extapi_invite_new_confirm', { name: tk.name }));
+        if (!ok) return;
+        try { const made = await api('/tokens/' + tk.id + '/invite', 'POST'); showInvite(made.invite_path); }
+        catch (e) { alert(e.message); }
+        draw();
+      });
       container.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
         const tk = state.tokens.find(x => x.id === +b.dataset.del);
         const ok = window.mvmOS?.confirm ? await window.mvmOS.confirm(tr('extapi_token_delete_confirm', { name: tk.name }))
@@ -125,11 +197,34 @@ window.ExtApiTokens = (() => {
         if (levelFns(a).length) follow[a.id] = level === 'read' ? 'read' : '*';
       };
 
+      const field = `background:${C.surface2};border:1px solid var(--border);border-radius:6px;padding:8px 10px;color:${C.text};font-size:.88rem;width:100%;box-sizing:border-box`;
       container.innerHTML = `
         <div style="display:flex;flex-direction:column;gap:12px">
           <div style="font-weight:700">${esc(tr(token ? 'extapi_token_edit_title' : 'extapi_token_new_title'))}</div>
           <input data-name maxlength="80" placeholder="${esc(tr('extapi_token_name_placeholder'))}" value="${esc(token?.name || '')}"
-            style="background:${C.surface2};border:1px solid var(--border);border-radius:6px;padding:8px 10px;color:${C.text};font-size:.88rem;width:100%;box-sizing:border-box">
+            style="${field}">
+          ${token ? '' : `
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:.8rem;color:${C.dim}">${esc(tr('extapi_method_label'))}
+            <select data-method style="${field}">
+              <option value="oauth">${esc(tr('extapi_method_invite'))}</option>
+              <option value="token">${esc(tr('extapi_method_token'))}</option>
+            </select>
+            <span data-method-hint style="font-size:.76rem;line-height:1.5">${esc(tr('extapi_method_invite_hint'))}</span>
+          </label>`}
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:.8rem;color:${C.dim}">${esc(tr('extapi_valid_label'))}
+            <span style="display:flex;gap:8px;flex-wrap:wrap">
+              <select data-valid style="${field};width:auto;flex:1;min-width:150px">
+                ${token ? `<option value="keep">${esc(tr('extapi_valid_keep', { value: token.expires_at ? fmtDate(token.expires_at) : tr('extapi_valid_noend') }))}</option>` : ''}
+                <option value="none">${esc(tr('extapi_valid_none'))}</option>
+                <option value="1w">${esc(tr('extapi_valid_1w'))}</option>
+                <option value="1m">${esc(tr('extapi_valid_1m'))}</option>
+                <option value="3m">${esc(tr('extapi_valid_3m'))}</option>
+                <option value="1y">${esc(tr('extapi_valid_1y'))}</option>
+                <option value="custom">${esc(tr('extapi_valid_custom'))}</option>
+              </select>
+              <span data-valid-date hidden></span>
+            </span>
+          </label>
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
             <span style="font-size:.8rem;color:${C.dim}">${esc(tr('extapi_level_label'))}</span>
             <button data-level="all" style="${btn()}">${esc(tr('extapi_level_full'))}</button>
@@ -241,6 +336,17 @@ window.ExtApiTokens = (() => {
       if (search) search.oninput = drawApps;
       paintLevel(); drawApps();
 
+      const validSel = container.querySelector('[data-valid]');
+      const validDate = container.querySelector('[data-valid-date]');
+      const methodSel = container.querySelector('[data-method]');
+      let picker = null;
+      validSel.onchange = () => {
+        validDate.hidden = validSel.value !== 'custom';
+        if (validSel.value === 'custom' && !picker) picker = datePicker(validDate);
+      };
+      if (methodSel) methodSel.onchange = () => {
+        container.querySelector('[data-method-hint]').hidden = methodSel.value !== 'oauth';
+      };
       container.querySelector('[data-cancel]').onclick = () => draw();
       container.querySelector('[data-save]').onclick = async () => {
         const err = container.querySelector('[data-err]');
@@ -251,12 +357,17 @@ window.ExtApiTokens = (() => {
         const fail = msg => { err.textContent = msg; err.hidden = false; };
         if (!name) return fail(tr('extapi_error_name'));
         if (!Object.keys(scopes).length) return fail(tr('extapi_error_scopes'));
+        const expires = endOf(validSel.value, picker ? picker.get() : '');
+        if (expires === null) return fail(tr('extapi_error_expires'));
         try {
+          const body = { name, scopes };
+          if (expires !== undefined) body.expires = expires;
           if (token) {
-            await api('/tokens/' + token.id, 'PUT', { name, scopes });
+            await api('/tokens/' + token.id, 'PUT', body);
           } else {
-            const made = await api('/tokens', 'POST', { name, scopes });
-            showOnce(made.token);
+            body.method = methodSel ? methodSel.value : 'token';
+            const made = await api('/tokens', 'POST', body);
+            if (made.invite_path) showInvite(made.invite_path); else showOnce(made.token);
           }
           draw();
         } catch (e) { fail(e.message); }
@@ -327,6 +438,29 @@ window.ExtApiTokens = (() => {
       drawApps();
       container.querySelector('[data-back]').onclick = () => draw();
       container.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
+    }
+
+    // The invitation address, shown once like a token.
+    function showInvite(path) {
+      const value = location.origin + path;
+      const ov = overlay(`
+        <div style="font-weight:700">${esc(tr('extapi_invite_created_title'))}</div>
+        <div style="font-size:.84rem;line-height:1.5;color:${C.text};padding:8px 10px;border-radius:6px;border-left:3px solid var(--yellow,#e0a040);background:color-mix(in srgb,var(--yellow,#e0a040) 16%,transparent)">${esc(tr('extapi_invite_once'))}</div>
+        <label style="font-size:.8rem;color:${C.dim}">${esc(tr('extapi_invite_address'))}</label>
+        <input data-token readonly value="${esc(value)}"
+          style="font-family:monospace;background:${C.surface2};border:1px solid var(--border);border-radius:6px;padding:8px 10px;color:${C.text};font-size:.82rem;width:100%;box-sizing:border-box">
+        <div style="font-size:.8rem;line-height:1.5;color:${C.dim}">${esc(tr('extapi_invite_how'))}</div>
+        <div style="display:flex;gap:8px;justify-content:flex-end">
+          <button data-copy style="${btn()}">${esc(tr('extapi_copy'))}</button>
+          <button data-done style="${btn(true)}">${esc(tr('extapi_token_saved_it'))}</button>
+        </div>`);
+      const input = ov.querySelector('[data-token]');
+      input.focus(); input.select();
+      ov.querySelector('[data-copy]').onclick = async e => {
+        try { await navigator.clipboard.writeText(value); } catch (_) { input.select(); document.execCommand('copy'); }
+        e.target.textContent = tr('extapi_copied');
+      };
+      ov.querySelector('[data-done]').onclick = () => ov.remove();
     }
 
     function showOnce(value) {

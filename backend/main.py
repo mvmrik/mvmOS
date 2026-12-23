@@ -89,7 +89,7 @@ from .builder import router as builder_router, refresh_installed as _refresh_bui
 from .feed import router as feed_router, init_db as _init_feed_db, mark_actions as _mark_feed_actions
 from .automations import router as automations_router, desktop_router as automations_desktop_router, watch_requests as _watch_automations
 from .platform_api import router as platform_router
-from .extapi import admin_router as extapi_admin_router, pub_router as extapi_pub_router, gateway_router as extapi_gateway_router
+from .extapi import admin_router as extapi_admin_router, pub_router as extapi_pub_router, gateway_router as extapi_gateway_router, wellknown_router as extapi_wellknown_router
 from .extensions import router as extensions_router
 from .wizard import router as wizard_router
 from .notfound import render_404_html
@@ -152,6 +152,7 @@ app.include_router(platform_router)
 app.include_router(extapi_admin_router)
 app.include_router(extapi_pub_router)
 app.include_router(extapi_gateway_router)
+app.include_router(extapi_wellknown_router)
 app.include_router(extensions_router)
 app.include_router(wizard_router)
 
@@ -353,6 +354,15 @@ async def auth_middleware(request: Request, call_next):
         prefix = row["path"].rstrip("/")
         if path == prefix or path.startswith(prefix + "/"):
             return await call_next(request)
+
+    # How an AI client finds where to connect with an invitation (OAuth
+    # discovery). They only describe public addresses under /pub/api/v1.
+    # The same names without a path are asked for as a fallback; they answer
+    # a plain 404 instead of sending the client to the login page.
+    if path.startswith(("/.well-known/oauth-authorization-server/pub/api/v1/", "/.well-known/oauth-protected-resource/pub/api/v1/",
+                        "/.well-known/openid-configuration/pub/api/v1/")) or path in (
+            "/.well-known/oauth-authorization-server", "/.well-known/oauth-protected-resource", "/.well-known/openid-configuration"):
+        return await call_next(request)
 
     # Public server mode — only /pub/* is allowed, everything else is 404
     if _IS_PUBLIC_SERVER:

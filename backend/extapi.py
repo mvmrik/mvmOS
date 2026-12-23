@@ -289,6 +289,10 @@ async def set_app(kind: str, app_id: str, body: AppToggle, session=Depends(get_c
 class TokenBody(BaseModel):
     name: Optional[str] = None
     scopes: Optional[dict] = None
+    # None leaves the end as it is, "" removes it, otherwise a date and time (ISO 8601).
+    expires: Optional[str] = None
+    # "token" (shown once) or "oauth" (an invitation address an AI client connects with)
+    method: Optional[str] = None
 
 
 @admin_router.get("/tokens")
@@ -302,14 +306,21 @@ async def owner_tokens(session=Depends(get_current_session)):
 async def owner_create_token(body: TokenBody, session=Depends(get_current_session)):
     user = _owner(session)
     mod = _require_desktop()
-    return JSONResponse(_call(mod.create_token, "os", user, body.name or "", body.scopes or {}))
+    return JSONResponse(_call(mod.create_token, "os", user, body.name or "", body.scopes or {}, body.expires, body.method or "token"))
 
 
 @admin_router.put("/tokens/{token_id}")
 async def owner_update_token(token_id: int, body: TokenBody, session=Depends(get_current_session)):
     user = _owner(session)
     mod = _require_desktop()
-    return JSONResponse(_call(mod.update_token, "os", user, token_id, body.name, body.scopes))
+    return JSONResponse(_call(mod.update_token, "os", user, token_id, body.name, body.scopes, body.expires))
+
+
+@admin_router.post("/tokens/{token_id}/invite")
+async def owner_reinvite(token_id: int, session=Depends(get_current_session)):
+    user = _owner(session)
+    mod = _require_desktop()
+    return JSONResponse(_call(mod.reinvite, "os", user, token_id))
 
 
 @admin_router.delete("/tokens/{token_id}")
@@ -344,14 +355,21 @@ async def pub_tokens(x_pub_token: Optional[str] = Header(default=None)):
 async def pub_create_token(body: TokenBody, x_pub_token: Optional[str] = Header(default=None)):
     mod = _require_public()
     uid = _profile(x_pub_token)
-    return JSONResponse(_call(mod.create_token, "hub", uid, body.name or "", body.scopes or {}))
+    return JSONResponse(_call(mod.create_token, "hub", uid, body.name or "", body.scopes or {}, body.expires, body.method or "token"))
 
 
 @pub_router.put("/tokens/{token_id}")
 async def pub_update_token(token_id: int, body: TokenBody, x_pub_token: Optional[str] = Header(default=None)):
     mod = _require_public()
     uid = _profile(x_pub_token)
-    return JSONResponse(_call(mod.update_token, "hub", uid, token_id, body.name, body.scopes))
+    return JSONResponse(_call(mod.update_token, "hub", uid, token_id, body.name, body.scopes, body.expires))
+
+
+@pub_router.post("/tokens/{token_id}/invite")
+async def pub_reinvite(token_id: int, x_pub_token: Optional[str] = Header(default=None)):
+    mod = _require_public()
+    uid = _profile(x_pub_token)
+    return JSONResponse(_call(mod.reinvite, "hub", uid, token_id))
 
 
 @pub_router.delete("/tokens/{token_id}")
@@ -425,6 +443,68 @@ async def gateway_describe(request: Request):
     if not mod or not mod.is_available():
         return _unavailable()
     return await mod.describe(request)
+
+
+def _available():
+    mod = _premium()
+    return mod if mod and mod.is_available() else None
+
+
+# Connecting an AI client with an invitation (OAuth). Declared before
+# /{app_id}/{name} so "oauth" is never taken for an app.
+@gateway_router.get("/oauth/resource/{code}")
+async def gateway_oauth_resource(code: str, request: Request):
+    mod = _available()
+    return mod.oauth_resource(request, code) if mod else _unavailable()
+
+
+@gateway_router.get("/oauth/i/{code}/.well-known/oauth-authorization-server")
+@gateway_router.get("/oauth/i/{code}/.well-known/openid-configuration")
+async def gateway_oauth_metadata(code: str, request: Request):
+    mod = _available()
+    return mod.oauth_server_metadata(request, code) if mod else _unavailable()
+
+
+@gateway_router.get("/oauth/i/{code}/authorize")
+async def gateway_oauth_authorize(code: str, request: Request):
+    mod = _available()
+    return mod.oauth_authorize(request, code) if mod else _unavailable()
+
+
+@gateway_router.post("/oauth/register")
+async def gateway_oauth_register(request: Request):
+    mod = _available()
+    return await mod.oauth_register(request) if mod else _unavailable()
+
+
+@gateway_router.post("/oauth/token")
+async def gateway_oauth_token(request: Request):
+    mod = _available()
+    return await mod.oauth_token(request) if mod else _unavailable()
+
+
+@gateway_router.api_route("/mcp/i/{code}", methods=["GET", "POST", "DELETE"])
+async def gateway_mcp_invite(code: str, request: Request):
+    mod = _available()
+    return await mod.mcp(request, None, None, code) if mod else _unavailable()
+
+
+# The same documents at the root of the site, where a client that does not
+# follow the pointer in the 401 looks (RFC 8414 / RFC 9728 path insertion).
+wellknown_router = APIRouter(tags=["extapi-gateway"])
+
+
+@wellknown_router.get("/.well-known/oauth-authorization-server/pub/api/v1/oauth/i/{code}")
+@wellknown_router.get("/.well-known/openid-configuration/pub/api/v1/oauth/i/{code}")
+async def wellknown_oauth_metadata(code: str, request: Request):
+    mod = _available()
+    return mod.oauth_server_metadata(request, code) if mod else _unavailable()
+
+
+@wellknown_router.get("/.well-known/oauth-protected-resource/pub/api/v1/mcp/i/{code}")
+async def wellknown_oauth_resource(code: str, request: Request):
+    mod = _available()
+    return mod.oauth_resource(request, code) if mod else _unavailable()
 
 
 # MCP, the same functions and tokens in the protocol AI clients speak. These

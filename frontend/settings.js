@@ -3082,7 +3082,7 @@ const Settings = (() => {
     if (window.ExtApiTokens) return Promise.resolve();
     return new Promise((resolve, reject) => {
       const s = document.createElement('script');
-      s.src = '/pub/apphub/extapi-tokens.js?v=1.9.0.4';
+      s.src = '/pub/apphub/extapi-tokens.js?v=1.9.0.5';
       s.onload = resolve; s.onerror = reject;
       document.head.appendChild(s);
     });
