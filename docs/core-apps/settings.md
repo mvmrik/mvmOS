@@ -11,7 +11,7 @@ Settings collects system-level configuration in one desktop window. Its home scr
 
 ## Areas covered
 
-- Display, wallpaper, and screensaver preferences. Besides a logo, a picture or a folder of pictures, the wallpaper can be a live theme: an installed app that offers one draws the whole desktop background behind the icons and windows and keeps updating, but never receives the mouse. If that app is removed, the wallpaper returns to the logo.
+- Display, wallpaper, and screensaver preferences. Besides a logo, a picture or a folder of pictures, the wallpaper can be a live theme: an installed app that offers one draws the whole desktop background behind the icons and windows and keeps updating, but never receives the mouse. If that app is removed, the wallpaper returns to the logo. The screensaver can likewise be drawn by an installed app that offers one: it fills the screen, never receives input, and any key or mouse movement wakes the desktop as usual.
 - Regional format and language, including the units used for temperature (°C or °F), wind speed (km/h, m/s, mph or knots) and pressure (hPa, mmHg or inHg). Apps that show these values follow the choice, and a signed-in Apps Hub profile can set its own.
 - Default apps, which decide the app that opens each file type from File Manager and the desktop, including types added by Store apps.
 - Start Menu configuration.

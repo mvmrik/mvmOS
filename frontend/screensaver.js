@@ -5,6 +5,7 @@ const ScreenSaver = (() => {
   let _overlay = null;
   let _timeoutMin = 0;
   let _photoTimer = null;
+  let _appHandle = null, _appSeq = 0;
 
   const ACTIVITY_EVENTS = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'wheel'];
 
@@ -162,6 +163,32 @@ const ScreenSaver = (() => {
     }, refreshSec * 1000);
   }
 
+  // A screensaver drawn by an installed app (mvmOS.registerSurface). It fills the screen, never
+  // takes input (any activity wakes the desktop) and is destroyed when the screensaver ends.
+  async function _startApp(overlay, surface) {
+    const layer = document.createElement('div');
+    layer.style.cssText = 'position:absolute;inset:0;overflow:hidden;pointer-events:none';
+    overlay.appendChild(layer);
+    const seq = _appSeq;
+    try {
+      const handle = await surface.mount(layer, {
+        mode: 'screensaver',
+        reducedMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+      });
+      if (seq !== _appSeq || !_active) handle?.destroy?.(); else _appHandle = handle;
+    } catch (e) {
+      console.error('mvmOS: app screensaver', e);
+      if (seq === _appSeq && _active) { layer.remove(); _showLogoIn(overlay); }
+    }
+  }
+
+  function _showLogoIn(overlay) {
+    const img = document.createElement('img');
+    img.src = '/logo.png'; img.alt = 'mvmOS'; img.id = 'ss-logo';
+    overlay.appendChild(img);
+    _startFloat(img);
+  }
+
   async function _startPhotos(overlay) {
     const folder = localStorage.getItem('ss_photos_folder') || '';
     const periodMin = parseInt(localStorage.getItem('ss_photos_period') || '5');
@@ -244,6 +271,16 @@ const ScreenSaver = (() => {
       } else {
         _showLogo(_overlay);
       }
+    } else if (ssType === 'app') {
+      const surface = window.mvmOS?.surfaces?.()[localStorage.getItem('ss_app') || '']?.screensaver;
+      if (surface) {
+        _appSeq++;
+        document.body.appendChild(_overlay);
+        requestAnimationFrame(() => _overlay.classList.add('visible'));
+        _startApp(_overlay, surface);
+      } else {
+        _showLogo(_overlay);
+      }
     } else {
       _showLogo(_overlay);
     }
@@ -269,6 +306,9 @@ const ScreenSaver = (() => {
     window.dispatchEvent(new CustomEvent('error-reporting-changed', { detail: true }));
     cancelAnimationFrame(_animFrame);
     clearInterval(_photoTimer); _photoTimer = null;
+    _appSeq++;
+    try { _appHandle?.destroy?.(); } catch (_) {}
+    _appHandle = null;
     if (_overlay) {
       _overlay.classList.remove('visible');
       setTimeout(() => { _overlay?.remove(); _overlay = null; }, 500);

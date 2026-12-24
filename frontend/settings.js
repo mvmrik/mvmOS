@@ -694,7 +694,7 @@ const Settings = (() => {
               <div id="ss-accordion" style="display:flex;flex-direction:column;gap:6px"></div>
             </div>
             <div style="margin-top:4px;padding:0 2px">
-              <button class="settings-btn" id="ss-preview">${t('ss_preview')}</button>
+              <button class="s-btn" id="ss-preview" style="display:inline-flex;align-items:center;gap:8px;padding:8px 18px;font-size:.88rem;font-weight:600;border-radius:var(--radius,8px)"><span aria-hidden="true">▶</span>${t('ss_preview')}</button>
             </div>
           </div>
 
@@ -2508,12 +2508,15 @@ const Settings = (() => {
     // ── Screensaver type accordion ──────────────────────────────────────────
     accordion.innerHTML = '';
     const activeType = localStorage.getItem('ss_type') || 'logo';
+    const screensaverApps = _surfaceApps('screensaver');
 
     const types = [
       { id: 'logo',   label: t('ss_type_logo'),   icon: '🖥' },
       { id: 'photos', label: t('ss_type_photos'),  icon: '🖼' },
       { id: 'widget', label: t('ss_type_widget'),  icon: '🔲' },
+      ...(screensaverApps.length || activeType === 'app' ? [{ id: 'app', label: t('ss_type_app'), icon: '🌦' }] : []),
     ];
+    const hasBody = id => id === 'photos' || id === 'widget' || id === 'app';
 
     types.forEach(tp => {
       const isActive = activeType === tp.id;
@@ -2525,7 +2528,7 @@ const Settings = (() => {
           <span style="flex:1;font-size:.9rem;font-weight:500">${tp.label}</span>
           ${isActive ? `<span style="font-size:.75rem;color:var(--accent);font-weight:600">${t('ss_active')}</span>` : `<button class="s-btn s-btn-sm ss-select-btn">${t('ss_select')}</button>`}
         </div>
-        <div class="ss-acc-body" style="display:${(tp.id === 'photos' || tp.id === 'widget') && isActive ? 'block' : 'none'};padding:10px 14px;border-top:1px solid var(--border);background:var(--bg)"></div>
+        <div class="ss-acc-body" style="display:${hasBody(tp.id) && isActive ? 'block' : 'none'};padding:10px 14px;border-top:1px solid var(--border);background:var(--bg)"></div>
       `;
 
       const header = item.querySelector('.ss-acc-header');
@@ -2536,17 +2539,22 @@ const Settings = (() => {
         _buildPhotosSettings(bodyEl);
       } else if (tp.id === 'widget') {
         _buildWidgetSettings(bodyEl);
+      } else if (tp.id === 'app') {
+        _buildScreensaverAppSettings(bodyEl, screensaverApps);
       }
 
       if (selectBtn) {
         selectBtn.addEventListener('click', e => {
           e.stopPropagation();
           localStorage.setItem('ss_type', tp.id);
+          if (tp.id === 'app' && !screensaverApps.some(a => a.id === localStorage.getItem('ss_app'))) {
+            localStorage.setItem('ss_app', screensaverApps[0]?.id || '');
+          }
           initScreenSaver(body); // re-render
         });
       }
 
-      if ((tp.id === 'photos' || tp.id === 'widget') && isActive) {
+      if (hasBody(tp.id) && isActive) {
         header.addEventListener('click', () => {
           bodyEl.style.display = bodyEl.style.display === 'none' ? 'block' : 'none';
         });
@@ -2633,12 +2641,33 @@ const Settings = (() => {
     await saveSettings({ ...currentSettings, ...partial });
   }
 
-  // Apps that offer a live wallpaper (mvmOS.registerSurface), in the language of the desktop.
-  function _liveWallpaperApps() {
+  // Apps that offer a surface of the given kind ('wallpaper', 'screensaver') through
+  // mvmOS.registerSurface, in the language of the desktop.
+  function _surfaceApps(kind) {
     const surfaces = window.mvmOS?.surfaces?.() || {};
-    return Object.keys(surfaces).filter(id => surfaces[id].wallpaper).map(id => {
+    return Object.keys(surfaces).filter(id => surfaces[id][kind]).map(id => {
       const app = window.mvmOS?._apps?.[id];
       return { id, name: app?.name || id, icon: app?.icon || '🖥' };
+    });
+  }
+  function _liveWallpaperApps() { return _surfaceApps('wallpaper'); }
+
+  function _buildScreensaverAppSettings(container, apps) {
+    if (!apps.length) {
+      container.innerHTML = `<div style="font-size:.85rem;color:var(--text-dim)">${t('ss_app_none')}</div>`;
+      return;
+    }
+    const stored = localStorage.getItem('ss_app');
+    const current = apps.some(a => a.id === stored) ? stored : apps[0].id;
+    container.innerHTML = `
+      <div class="settings-row">
+        <span style="font-size:.85rem">${t('ss_app_choose')}</span>
+        <select class="s-input ss-app-select" style="width:200px;font-size:.82rem">
+          ${apps.map(a => `<option value="${a.id}" ${a.id === current ? 'selected' : ''}>${a.icon} ${a.name}</option>`).join('')}
+        </select>
+      </div>`;
+    container.querySelector('.ss-app-select').addEventListener('change', e => {
+      localStorage.setItem('ss_app', e.target.value);
     });
   }
 

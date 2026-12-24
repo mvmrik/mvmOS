@@ -400,10 +400,11 @@ var mvmOS = (() => {
     else if (def.type === 'desktop') _mountDesktopWidget(def);
   }
 
-  // ── App surfaces (widget and live wallpaper offered by an installed app) ───
-  // An app's main.js calls mvmOS.registerSurface(appId, {widget, wallpaper}).
+  // ── App surfaces (widget, live wallpaper and screensaver offered by an installed app) ───
+  // An app's main.js calls mvmOS.registerSurface(appId, {widget, wallpaper, screensaver}).
   //   widget:    {sizes?, defaultSize?, aspect?, mount(container, {mode:'widget', size}) -> {destroy()}}
   //   wallpaper: {mount(container, {mode:'wallpaper', reducedMotion}) -> {destroy(), pause?(), resume?()}}
+  //   screensaver: {mount(container, {mode:'screensaver', reducedMotion}) -> {destroy()}}  (full screen, never takes input)
   // Core owns where it goes and when it is mounted; the app only draws into the container.
   // A desktop widget placed from an app is stored as a row `app.<appId>` in the widgets table.
   const _surfaces = {};
@@ -411,7 +412,7 @@ var mvmOS = (() => {
   const APP_WIDGET = 'app.';
 
   function registerSurface(appId, def) {
-    if (!appId || !def || (!def.widget && !def.wallpaper)) { console.warn('mvmOS.registerSurface: missing app id or surface'); return; }
+    if (!appId || !def || (!def.widget && !def.wallpaper && !def.screensaver)) { console.warn('mvmOS.registerSurface: missing app id or surface'); return; }
     _surfaces[appId] = def;
     _syncAppWidgets();
     window.dispatchEvent(new CustomEvent('surfaces-changed', { detail: { appId } }));
