@@ -5,7 +5,8 @@
  *   AutomationsUI.mount(el, { base, headers: () => ({...}), onAuth })
  *
  * A rule is built top to bottom: the app and what happens in it (or a time of
- * day), optional conditions, then what to do. The trigger app is chosen once;
+ * day on chosen weekdays, or one of its values starting to compare the right
+ * way), optional conditions, then what to do, with waits between steps. The trigger app is chosen once;
  * its own functions are offered first everywhere after that. Other apps are
  * listed only when the server allows rules between apps — otherwise they are
  * simply not there.
@@ -25,7 +26,7 @@ window.AutomationsUI = (() => {
   .au-top .au-grow{flex:1;min-width:0;color:var(--text-dim,var(--fg2,#a6adc8));font-size:.8rem}
   .au-btn{font:inherit;font-size:.82rem;font-weight:600;cursor:pointer;border-radius:8px;padding:7px 12px;border:1px solid var(--border,#45475a);background:var(--surface2,var(--surface,#313244));color:inherit;white-space:nowrap}
   .au-btn:hover{opacity:.88}
-  .au-btn.pri{background:var(--accent,#89b4fa);border-color:transparent;color:#1e1e2e}
+  .au-btn.pri{background:var(--accent,#89b4fa);border-color:transparent;color:var(--on-accent,#1e1e2e)}
   .au-btn.dang{color:#f38ba8}
   .au-btn.sm{padding:4px 9px;font-size:.76rem;font-weight:500}
   .au-btn.link{border:0;background:none;color:var(--accent,#89b4fa);padding:4px 0}
@@ -59,7 +60,19 @@ window.AutomationsUI = (() => {
   .au-sw span:before{content:'';position:absolute;width:14px;height:14px;left:3px;top:3px;border-radius:50%;background:#fff;transition:.15s}
   .au-sw input:checked+span{background:var(--accent,#89b4fa)}
   .au-sw input:checked+span:before{transform:translateX(16px)}
+  .au-days{display:flex;flex-wrap:wrap;gap:4px}
+  .au-day{font:inherit;font-size:.78rem;min-width:40px;padding:6px 6px;border-radius:7px;cursor:pointer;border:1px solid var(--border,#45475a);background:var(--surface2,var(--surface,#313244));color:inherit}
+  .au-day.on{background:var(--accent,#89b4fa);border-color:transparent;color:var(--on-accent,#1e1e2e);font-weight:600}
   `;
+
+  // Weekdays as the server counts them (Monday 0 … Sunday 6), shown in the
+  // order and language of the regional settings.
+  function weekdays() {
+    const cfg = window.mvmOS?.dateTimePicker?.settings ? window.mvmOS.dateTimePicker.settings() : { lang: window.mvmOS?.lang || 'en', weekStarts: 'monday' };
+    const fmt = new Intl.DateTimeFormat(cfg.lang || 'en', { weekday: 'short', timeZone: 'UTC' });
+    const list = Array.from({ length: 7 }, (_, d) => ({ d, label: fmt.format(new Date(Date.UTC(2024, 0, 1 + d))) }));
+    return cfg.weekStarts === 'sunday' ? [list[6]].concat(list.slice(0, 6)) : list;
+  }
 
   function mount(el, opts) {
     const base = opts.base || '/pub/automations';
@@ -109,7 +122,8 @@ window.AutomationsUI = (() => {
 
     async function start() {
       el.innerHTML = `<div class="au"><div class="au-empty">${esc(t('loading'))}</div></div>`;
-      try { await Promise.all([loadMeta(), loadRules()]); }
+      // Dates and times follow the regional settings, which must be read first.
+      try { await Promise.all([loadMeta(), loadRules(), window.mvmOS?.dateTimePicker?.ready?.().catch(() => {})]); }
       catch (res) {
         el.innerHTML = `<div class="au"><div class="au-empty">${esc(res instanceof Response ? await errText(res) : t('auto_error_generic'))}</div></div>`;
         return;
@@ -135,6 +149,7 @@ window.AutomationsUI = (() => {
       return e ? e.label : id;
     }
     function actionLabel(trig, a) {
+      if (a.type === 'wait') return t('auto_wait_n', { n: a.minutes });
       if (a.type === 'notify') return t('auto_notify');
       if (a.type === 'webhook') return t('auto_webhook');
       const app = appOf(a.app);
@@ -143,7 +158,16 @@ window.AutomationsUI = (() => {
     }
     function summary(r) {
       const app = appOf(r.trigger.app);
-      const when = r.trigger.time ? t('auto_when_time', { time: r.trigger.time }) : eventLabel(r.trigger.app, r.trigger.event);
+      let when;
+      if (r.trigger.time) {
+        const tm = window.mvmOS?.dateTimePicker?.format ? window.mvmOS.dateTimePicker.format(r.trigger.time, { type: 'time' }) : r.trigger.time;
+        when = r.trigger.days && r.trigger.days.length
+          ? t('auto_when_days', { time: tm, days: weekdays().filter(w => r.trigger.days.includes(w.d)).map(w => w.label).join(', ') })
+          : t('auto_when_time', { time: tm });
+      } else if (r.trigger.watch) {
+        const w = r.trigger.watch;
+        when = t('auto_when_value_sum', { value: w.field.replace(/_/g, ' ').replace(/\./g, ' › '), op: OP_LABEL[w.op] || w.op, n: w.value });
+      } else when = eventLabel(r.trigger.app, r.trigger.event);
       const head = (app ? app.icon + ' ' + _an(app) : r.trigger.app) + ' · ' + when;
       const cond = r.conditions.length ? ' · ' + t('auto_if_n', { n: r.conditions.length }) : '';
       return head + cond + ' → ' + r.actions.map(a => actionLabel(r.trigger.app, a)).join(', ');
@@ -151,8 +175,10 @@ window.AutomationsUI = (() => {
     function statusText(s) {
       return s ? t('auto_status_' + s) : t('auto_never');
     }
+    // In the regional date and time format of the settings, never the browser's.
     function when(iso) {
-      try { return new Date(iso).toLocaleString(); } catch (_) { return iso; }
+      const pk = window.mvmOS?.dateTimePicker;
+      try { return pk?.fromEpoch ? pk.format(pk.fromEpoch(Date.parse(iso) / 1000)) : new Date(iso).toLocaleString(); } catch (_) { return iso; }
     }
 
     function renderList() {
@@ -236,6 +262,8 @@ window.AutomationsUI = (() => {
       };
       draft.trigger.time = draft.trigger.time || '';
       draft.trigger.event = draft.trigger.event || '';
+      draft.trigger.days = draft.trigger.days || null;
+      draft.trigger.watch = draft.trigger.watch || null;
       // Re-read what is allowed every time the editor opens: the Settings
       // switch may have changed since the window was opened.
       loadMeta().then(render, render);
@@ -246,7 +274,8 @@ window.AutomationsUI = (() => {
     function renderEditor() {
       const d = draft;
       const trig = appOf(d.trigger.app);
-      const triggerSel = d.trigger.time !== '' || d.trigger.event === '' && d._time ? '@time' : d.trigger.event;
+      const triggerSel = d.trigger.watch ? '@watch' : d.trigger.time !== '' || d.trigger.event === '' && d._time ? '@time' : d.trigger.event;
+      const days = d.trigger.days && d.trigger.days.length ? d.trigger.days : [0, 1, 2, 3, 4, 5, 6];
       const evOpts = (trig?.events || []).map(e => opt(e.id, e.label, e.id === d.trigger.event)).join('');
       const evSummary = (trig?.events || []).find(e => e.id === d.trigger.event)?.summary || '';
       const hasReads = visibleApps(d.trigger.app).some(a => a.reads.length) || eventFields().length > 0;
@@ -261,8 +290,10 @@ window.AutomationsUI = (() => {
           <div class="au-row"><label>${esc(t('auto_app'))}</label>
             <select data-k="app">${meta.apps.map(a => opt(a.id, a.icon + ' ' + _an(a), a.id === d.trigger.app)).join('')}</select></div>
           <div class="au-row"><label>${esc(t('auto_event'))}</label>
-            <select data-k="event">${opt('', t('auto_choose'), !triggerSel)}${opt('@time', t('auto_every_day'), triggerSel === '@time')}${evOpts}</select></div>
-          ${triggerSel === '@time' ? `<div class="au-row"><label>${esc(t('auto_time'))}</label><span data-pk-time data-label="${esc(t('auto_time'))}" data-value="${esc(d.trigger.time)}"></span></div>` : ''}
+            <select data-k="event">${opt('', t('auto_choose'), !triggerSel)}${opt('@time', t('auto_every_day'), triggerSel === '@time')}${trig?.reads.length ? opt('@watch', t('auto_when_value'), triggerSel === '@watch') : ''}${evOpts}</select></div>
+          ${triggerSel === '@time' ? `<div class="au-row"><label>${esc(t('auto_time'))}</label><span data-pk-time data-label="${esc(t('auto_time'))}" data-value="${esc(d.trigger.time)}"></span></div>
+            <div class="au-row"><label>${esc(t('auto_days'))}</label><div class="au-days">${weekdays().map(w => `<button type="button" class="au-day${days.includes(w.d) ? ' on' : ''}" data-day="${w.d}" aria-pressed="${days.includes(w.d)}">${esc(w.label)}</button>`).join('')}</div></div>` : ''}
+          ${triggerSel === '@watch' ? watchHtml(d.trigger.watch) : ''}
           ${evSummary ? `<div class="au-hint">${esc(evSummary)}</div>` : ''}
         </div>
 
@@ -295,6 +326,25 @@ window.AutomationsUI = (() => {
         field.input.dataset.k = 'time';
       }
       wireEditor();
+    }
+
+    // A value of the trigger's own app that starts the rule when its comparison turns true.
+    function watchHtml(w) {
+      const app = appOf(draft.trigger.app);
+      const key = draft.trigger.app + '|' + w.fn;
+      const fields = fieldCache[key];
+      let fieldSel;
+      if (!fields) fieldSel = `<select disabled>${opt('', t('loading'), true)}</select>`;
+      else {
+        const known = fields.some(f => f.id === w.field);
+        fieldSel = `<select data-w="field">${opt('', t('auto_choose'), !w.field)}${!known && w.field ? opt(w.field, w.field, true) : ''}${fields.map(f => opt(f.id, `${f.label} (${t('auto_now')}: ${f.value})`, f.id === w.field)).join('')}</select>`;
+      }
+      return `<div class="au-row"><label>${esc(t('auto_value'))}</label><select data-w="fn">${(app?.reads || []).map(r => opt(r.id, r.label, r.id === w.fn)).join('')}</select></div>
+        <div class="au-row"><label>${esc(t('auto_field'))}</label>${fieldSel}</div>
+        <div class="au-row"><label>${esc(t('auto_compare'))}</label>
+          <div class="au-pair"><select data-w="op">${OPS.map(o => opt(o, OP_LABEL[o], o === (w.op || '<'))).join('')}</select>
+          <input type="number" step="any" data-w="value" value="${esc(w.value ?? '')}" placeholder="0"></div></div>
+        <div class="au-hint">${esc(t('auto_watch_hint'))}</div>`;
     }
 
     // The values the trigger's event itself carries, such as which task.
@@ -380,6 +430,7 @@ window.AutomationsUI = (() => {
       const group = app => app.actions.length
         ? `<optgroup label="${esc(app.icon + ' ' + _an(app))}">${app.actions.map(x => opt('call|' + app.id + '|' + x.id, x.label, current === 'call|' + app.id + '|' + x.id)).join('')}</optgroup>` : '';
       if (own) html += group(own);
+      html += `<optgroup label="${esc(t('auto_flow'))}">${opt('wait', '⏳ ' + t('auto_wait'), current === 'wait')}</optgroup>`;
       html += `<optgroup label="${esc(t('auto_messages'))}">${opt('notify', '🔔 ' + t('auto_notify'), current === 'notify')}${meta.cross ? opt('webhook', '🌐 ' + t('auto_webhook'), current === 'webhook') : ''}</optgroup>`;
       otherApps(trigId).forEach(a => { html += group(a); });
       if (current && !html.includes(`value="${esc(current)}"`)) html += opt(current, actionLabel(trigId, draft.actions.find(a => actionKey(a) === current) || {}), true);
@@ -406,7 +457,10 @@ window.AutomationsUI = (() => {
       const key = actionKey(a);
       let fields = '';
       let hint = '';
-      if (a.type === 'notify') {
+      if (a.type === 'wait') {
+        fields = `<div class="au-row"><label>${esc(t('auto_wait_minutes'))}</label><input type="number" min="1" max="${meta.limits.wait_minutes || 10080}" step="1" data-a="minutes" value="${esc(a.minutes ?? '')}" placeholder="60"></div>`;
+        hint = t('auto_wait_hint');
+      } else if (a.type === 'notify') {
         fields = `<div class="au-row"><label>${esc(t('auto_notify_title'))}</label><input type="text" data-a="title" maxlength="120" value="${esc(a.title || '')}" placeholder="${esc(draft.name || '')}"></div>
           <div class="au-row"><label>${esc(t('auto_notify_body'))}</label><input type="text" data-a="body" maxlength="500" value="${esc(a.body || '')}"></div>`;
         hint = t('auto_hint_placeholders');
@@ -473,6 +527,12 @@ window.AutomationsUI = (() => {
       draft.name = q('[data-k="name"]').value;
       const time = q('[data-k="time"]');
       if (time) draft.trigger.time = time.value;
+      if (draft.trigger.watch) {
+        const f = q('[data-w="field"]'), op = q('[data-w="op"]'), v = q('[data-w="value"]');
+        if (f) draft.trigger.watch.field = f.value;
+        if (op) draft.trigger.watch.op = op.value;
+        if (v) draft.trigger.watch.value = v.value;
+      }
       draft.limit = q('[data-k="limit"]').checked ? 'day' : 'none';
       const match = q('[data-k="match"]');
       if (match) draft.match = match.value;
@@ -486,7 +546,7 @@ window.AutomationsUI = (() => {
       });
       el.querySelectorAll('[data-act]').forEach(box => {
         const a = draft.actions[+box.dataset.act];
-        box.querySelectorAll('[data-a="title"],[data-a="body"],[data-a="url"]').forEach(inp => { a[inp.dataset.a] = inp.value; });
+        box.querySelectorAll('[data-a="title"],[data-a="body"],[data-a="url"],[data-a="minutes"]').forEach(inp => { a[inp.dataset.a] = inp.value; });
         box.querySelectorAll('[data-p]').forEach(inp => {
           a.params = a.params || {};
           a.params[inp.dataset.p] = inp.value;
@@ -499,7 +559,7 @@ window.AutomationsUI = (() => {
       // Only the selects that change the shape of the form redraw it.
       q('[data-k="app"]').addEventListener('change', e => {
         readForm();
-        draft.trigger = { app: e.target.value, event: '', time: '' };
+        draft.trigger = { app: e.target.value, event: '', time: '', days: null, watch: null };
         draft._time = false;
         // Without rules between apps, steps of the previous app no longer fit.
         const fits = app => app === draft.trigger.app || (meta.cross && appOf(app));
@@ -509,12 +569,35 @@ window.AutomationsUI = (() => {
       });
       q('[data-k="event"]').addEventListener('change', e => {
         readForm();
+        draft.trigger.watch = null;
         if (e.target.value === '@time') { draft.trigger.event = ''; draft.trigger.time = draft.trigger.time || '08:00'; draft._time = true; }
-        else { draft.trigger.event = e.target.value; draft.trigger.time = ''; draft._time = false; }
+        else if (e.target.value === '@watch') {
+          const r = appOf(draft.trigger.app).reads[0];
+          draft.trigger.event = ''; draft.trigger.time = ''; draft._time = false;
+          draft.trigger.watch = { fn: r.id, field: '', op: '<', value: '' };
+          loadFields({ app: draft.trigger.app, fn: r.id });
+        } else { draft.trigger.event = e.target.value; draft.trigger.time = ''; draft._time = false; }
         const ids = eventFields().map(f => f.id);
         draft.conditions = draft.conditions.filter(c => c.source !== 'event' || ids.includes(c.param));
         renderEditor();
       });
+      el.querySelectorAll('[data-day]').forEach(b => b.addEventListener('click', () => {
+        readForm();
+        const all = [0, 1, 2, 3, 4, 5, 6];
+        let days = draft.trigger.days && draft.trigger.days.length ? draft.trigger.days.slice() : all.slice();
+        const d = +b.dataset.day;
+        days = days.includes(d) ? days.filter(x => x !== d) : days.concat(d).sort();
+        if (!days.length) return;           // at least one day stays chosen
+        draft.trigger.days = days.length === 7 ? null : days;
+        renderEditor();
+      }));
+      q('[data-w="fn"]')?.addEventListener('change', e => {
+        readForm();
+        draft.trigger.watch = { fn: e.target.value, field: '', op: draft.trigger.watch.op, value: draft.trigger.watch.value };
+        loadFields({ app: draft.trigger.app, fn: e.target.value });
+        renderEditor();
+      });
+      if (draft.trigger.watch) loadFields({ app: draft.trigger.app, fn: draft.trigger.watch.fn });
       q('[data-add-cond]')?.addEventListener('click', () => {
         readForm();
         if (draft.conditions.length >= meta.limits.conditions) return;
@@ -561,7 +644,8 @@ window.AutomationsUI = (() => {
             const [, app, fn] = v.split('|');
             draft.actions[i] = { type: 'call', app, fn, params: {} };
             loadOptions(draft.actions[i]);
-          } else draft.actions[i] = { type: v, title: '', body: '', url: '' };
+          } else if (v === 'wait') draft.actions[i] = { type: 'wait', minutes: 60 };
+          else draft.actions[i] = { type: v, title: '', body: '', url: '' };
           renderEditor();
         });
       });
@@ -578,7 +662,9 @@ window.AutomationsUI = (() => {
       const body = {
         name: d.name.trim(),
         enabled: d.enabled !== false,
-        trigger: d.trigger.event ? { app: d.trigger.app, event: d.trigger.event } : { app: d.trigger.app, time: d.trigger.time },
+        trigger: d.trigger.event ? { app: d.trigger.app, event: d.trigger.event }
+          : d.trigger.watch ? { app: d.trigger.app, watch: { fn: d.trigger.watch.fn, field: d.trigger.watch.field, op: d.trigger.watch.op, value: d.trigger.watch.value } }
+          : { app: d.trigger.app, time: d.trigger.time, days: d.trigger.days && d.trigger.days.length < 7 ? d.trigger.days : null },
         conditions: d.conditions.map(c => (c.source === 'event'
           ? { source: 'event', param: c.param, op: c.op, value: c.value }
           : { app: c.app, fn: c.fn, field: c.field, op: c.op, value: c.value })),
@@ -589,15 +675,18 @@ window.AutomationsUI = (() => {
             return { type: 'call', app: a.app, fn: a.fn, params };
           }
           if (a.type === 'webhook') return { type: 'webhook', url: a.url || '', body: a.body || '' };
+          if (a.type === 'wait') return { type: 'wait', minutes: Number(a.minutes) };
           return { type: 'notify', title: a.title || '', body: a.body || '' };
         }),
         match: d.conditions.length > 1 && d.match === 'any' ? 'any' : 'all',
         limit: d.limit,
       };
       if (!body.name) { err.textContent = t('auto_error_name'); return; }
-      if (!body.trigger.event && !body.trigger.time) { err.textContent = t('auto_error_trigger'); return; }
+      if (!body.trigger.event && !body.trigger.time && !body.trigger.watch) { err.textContent = t('auto_error_trigger'); return; }
+      if (body.trigger.watch && (!body.trigger.watch.field || body.trigger.watch.value === '' || body.trigger.watch.value == null)) { err.textContent = t('auto_error_condition'); return; }
+      if (body.actions.some(a => a.type === 'wait' && !(a.minutes >= 1 && a.minutes <= (meta.limits.wait_minutes || 10080)))) { err.textContent = t('auto_error_wait'); return; }
       if (body.conditions.some(c => (c.source === 'event' ? !c.param : !c.field) || c.value === '' || c.value == null)) { err.textContent = t('auto_error_condition'); return; }
-      if (!body.actions.length) { err.textContent = t('auto_error_no_action'); return; }
+      if (!body.actions.some(a => a.type !== 'wait')) { err.textContent = t('auto_error_no_action'); return; }
       err.textContent = '';
       const btn = el.querySelector('[data-save]');
       btn.disabled = true;

@@ -2,8 +2,9 @@
 Automations — rules that react to what happens in apps.
 
 A rule belongs to an Apps Hub profile and reads: when something is done in an
-app (or every day at a time), if some values compare the right way, do
-something. It sees and changes only its owner's data, because every app
+app (or at a time of day, on chosen weekdays, or when one of its values starts
+to compare the right way), if some values compare the right way, do some
+things one after another, with waits between them if asked. It sees and changes only its owner's data, because every app
 function it calls is called as that profile — the same user_id the app's own
 API takes.
 
@@ -23,7 +24,7 @@ taken from what every app already has:
               the result, or the length of a returned list.
   actions     the app_api.py write functions, with their own parameters.
 
-How it stays cheap. Nothing polls. A finished write request and a finished
+How it stays cheap. Almost nothing polls. A finished write request and a finished
 External API call each pass (app, event) to notice(), which answers from a
 small in-memory set of the pairs some rule listens for, so an event nobody
 listens for costs one set lookup. When a rule does listen, the work is queued
@@ -33,6 +34,18 @@ from the scheduler's own tick. An action calls the app function directly — not
 through a route or the External API — so it never raises a new event and one
 rule cannot start another: there is no chain to run away. A rule also runs at
 most MAX_RUNS_PER_HOUR times an hour.
+
+The only polling is for rules started by a value: once a minute the tick reads
+the values those rules watch (one read per profile, app and function) and runs
+a rule when its comparison turns from false to true. A "wait" step parks the
+rest of the run in automation_waits; the tick picks it up when it is due, so a
+wait survives a restart of the server.
+
+Which apps a profile may use. Only apps that offer an app-to-app API that the
+administrator has enabled, that this profile may see in Apps Hub, and that are
+public — or any of them for an Apps Hub administrator. This is checked when the
+editor lists them, when a rule is saved and every time a rule runs, so taking
+an app away stops the rules that use it.
 
 Free and Premium. A rule that stays inside one app — its event or time, its
 values, its actions — and a notification to its owner is free and runs here.
@@ -57,7 +70,7 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException
@@ -72,11 +85,16 @@ _PUB_DIR = os.path.join(os.path.dirname(__file__), "automations_pub")
 APP_ID = "automations"
 MAX_RULES = 50
 MAX_CONDITIONS = 10
-MAX_ACTIONS = 10
+MAX_ACTIONS = 20
+MAX_WAIT_MINUTES = 7 * 24 * 60
 MAX_NAME = 80
 MAX_TEXT = 500
 MAX_RULE_BYTES = 30_000
 JOURNAL_KEEP = 30
+# A step whose app fails for a passing reason (the device is offline, its cloud
+# does not answer) is tried again once a minute, this many times, and then
+# the owner gets a notification. Configuration errors are not retried.
+MAX_RETRIES = 30
 MAX_RUNS_PER_HOUR = 30
 MAX_BACKLOG = 500
 REFRESH_SECONDS = 5
@@ -325,10 +343,54 @@ def describe(app_id: str) -> Optional[dict]:
             "events": events, "reads": reads, "actions": actions}
 
 
-def catalog() -> dict:
+def _hub_admin(user_id: str) -> bool:
+    hub = _hub()
+    try:
+        with hub._db() as conn:
+            row = conn.execute("SELECT is_admin FROM public_users WHERE id=?", (str(user_id),)).fetchone()
+        return bool(row and row["is_admin"])
+    except Exception:
+        return False
+
+
+def app_allowed(app_id: str, user_id: Optional[str]) -> bool:
+    """May this profile build and run rules with this app? Its app-to-app API
+    must be enabled by the administrator, the profile must be allowed to see
+    the app in Apps Hub, and the app must be public — any app for an Apps Hub
+    administrator. Fails closed."""
+    hub = _hub()
+    if not hub or not user_id or not app_id:
+        return False
+    try:
+        if app_id not in hub._detect_app_apis() or not hub.is_app_api_enabled(app_id):
+            return False
+        if not hub.can_access_public_app(app_id, str(user_id)):
+            return False
+        return hub.is_app_public(app_id) or _hub_admin(user_id)
+    except Exception:
+        return False
+
+
+def _rule_apps(row: dict, spec: dict) -> set:
+    apps = {row["app"]}
+    apps.update(c["app"] for c in spec.get("conditions") or [] if c.get("source") != "event" and c.get("app"))
+    apps.update(a["app"] for a in spec.get("actions") or [] if a.get("type") == "call" and a.get("app"))
+    return apps
+
+
+def _check_access(row: dict, spec: dict) -> None:
+    for app_id in _rule_apps(row, spec):
+        if not app_allowed(app_id, row["user_id"]):
+            raise RuleError(f"{app_id} is not available to this profile")
+
+
+def catalog(user_id: Optional[str] = None) -> dict:
+    """What rules can use; only what this profile may use when user_id is given."""
     hub = _hub()
     out = {}
     for app_id in (hub._detect_app_apis() if hub else []):
+        if user_id is not None and not app_allowed(app_id, user_id):
+            continue
         try:
             d = describe(app_id)
         except Exception:
@@ -456,6 +518,7 @@ class Ctx:
         self.data = data or {}   # what the event itself carried (task_id, amount_ml, ...)
         self.day = datetime.now().strftime("%Y-%m-%d")
         self.once = False
+        self.retry = 0           # tries of the current step that have failed
 
 
 def _number(v):
@@ -616,6 +679,73 @@ def _release(rule_id: int, claim: str):
         conn.commit()
 
 
+def _stamp(dt: datetime) -> str:
+    return dt.strftime("%Y-%m-%d %H:%M")
+
+
+def _park(ctx: Ctx, step: int, minutes: int) -> datetime:
+    """Keep the rest of this run for later: from step, in so many minutes."""
+    due = datetime.now() + timedelta(minutes=minutes)
+    with get_conn() as conn:
+        conn.execute("INSERT INTO automation_waits(automation_id,due,step,ctx) VALUES(?,?,?,?)",
+                     (ctx.rule_id, _stamp(due), step,
+                      json.dumps({"event": ctx.event, "data": ctx.data, "day": ctx.day, "once": ctx.once,
+                                  "retry": ctx.retry})))
+        conn.commit()
+    return due
+
+
+def _steps(ctx: Ctx, actions: list, start: int, done: list) -> Optional[datetime]:
+    """Do the actions from start on, one after another. At a wait the rest is
+    parked and its due time returned; None when every action is done."""
+    for i in range(start, len(actions)):
+        action = actions[i]
+        if action.get("type") == "wait":
+            if i + 1 < len(actions):
+                ctx.retry = 0
+                return _park(ctx, i + 1, int(action.get("minutes") or 1))
+            continue
+        try:
+            done.append(_do(ctx, action))
+        except (Premium, RuleError):
+            raise
+        except Exception as e:
+            msg = str(e)[:200] or e.__class__.__name__
+            if ctx.retry >= MAX_RETRIES:
+                _failed_notice(ctx, msg)
+                raise
+            ctx.retry += 1
+            done.append(f"↻ {ctx.retry}/{MAX_RETRIES} {msg}")
+            return _park(ctx, i, 1)
+        ctx.retry = 0
+    return None
+
+
+def _failed_notice(ctx: Ctx, error: str) -> None:
+    """Tell the owner that a step still failed after every retry, as what was
+    left undone may matter (a heater that did not turn off)."""
+    try:
+        from . import notifications
+        notifications.notify_hub_user(
+            APP_ID, user_id=ctx.uid, title_key="auto_notif_failed", body_key="auto_notif_failed_body",
+            vars={"rule": ctx.name, "error": error, "n": MAX_RETRIES},
+            title=f"Automation failed: {ctx.name}",
+            body=f"A step still failed after {MAX_RETRIES} tries: {error}")
+    except Exception:
+        pass
+
+
+def _finish(rid: int, detail: str, done: list, due: Optional[datetime], quiet: bool = False) -> dict:
+    note = (detail + " " if detail else "") + ("→ " + ", ".join(done) if done else "")
+    if due:
+        if quiet:
+            return {"status": "waiting"}    # a further retry: the journal already says so
+        _journal(rid, "waiting", (note + " " if note else "") + "⏳ " + due.strftime("%Y-%m-%d %H:%M"))
+        return {"status": "waiting"}
+    _journal(rid, "ok", note)
+    return {"status": "ok"}
+
+
 def execute(row: dict, event: str, data: Optional[dict] = None) -> dict:
     """Run one rule once and journal what happened."""
     rid = row["id"]
@@ -627,6 +757,7 @@ def execute(row: dict, event: str, data: Optional[dict] = None) -> dict:
     claim = None
     try:
         spec = json.loads(row["rule"])
+        _check_access(row, spec)
         ctx = Ctx(row, event, data)
         ok, detail = _evaluate(ctx, spec.get("conditions") or [], spec.get("match") or "all")
         if not ok:
@@ -640,14 +771,12 @@ def execute(row: dict, event: str, data: Optional[dict] = None) -> dict:
                 return {"status": "skipped", "detail": "already ran today"}
         done = []
         try:
-            for action in spec.get("actions") or []:
-                done.append(_do(ctx, action))
+            due = _steps(ctx, spec.get("actions") or [], 0, done)
         except Exception:
             if claim and not done:
                 _release(rid, claim)
             raise
-        _journal(rid, "ok", (detail + " " if detail else "") + "→ " + ", ".join(done))
-        return {"status": "ok"}
+        return _finish(rid, detail, done, due)
     except Premium:
         _journal(rid, "premium", "Needs Premium")
         return {"status": "premium"}
@@ -697,11 +826,12 @@ def event_data(*sources) -> dict:
     return out
 
 
-def _submit(fn, *args) -> None:
+def _submit(fn, *args) -> bool:
+    """Queue a job for the workers; False when the queue is full."""
     global _backlog, _pool
     with _lock:
         if _backlog >= MAX_BACKLOG:
-            return
+            return False
         _backlog += 1
         if _pool is None:
             _pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="automations")
@@ -721,9 +851,11 @@ def _submit(fn, *args) -> None:
         # confinement to its app's folder.
         import contextvars
         _pool.submit(contextvars.Context().run, job)
+        return True
     except Exception:
         with _lock:
             _backlog -= 1
+        return False
 
 
 def _run_event(app_id: str, event: str, user_id: Optional[str], token: Optional[str],
@@ -797,21 +929,141 @@ async def watch_requests(request, call_next):
     return response
 
 
+def _resume(wait: dict) -> None:
+    """Go on with a run that waited. The conditions were met when it started;
+    access is checked again, as the app may have been taken away meanwhile."""
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM automations WHERE id=?", (wait["automation_id"],)).fetchone()
+    if not row:
+        return
+    row = dict(row)
+    rid = row["id"]
+    try:
+        spec = json.loads(row["rule"])
+        _check_access(row, spec)
+        saved = json.loads(wait["ctx"])
+        ctx = Ctx(row, saved.get("event") or "", saved.get("data") or {})
+        ctx.day = saved.get("day") or ctx.day
+        ctx.once = bool(saved.get("once"))
+        ctx.retry = int(saved.get("retry") or 0)
+        retrying = ctx.retry > 0
+        done = []
+        due = _steps(ctx, spec.get("actions") or [], int(wait["step"]), done)
+        # Only the first and the last try of a failing step are journalled.
+        _finish(rid, "", done, due, quiet=retrying and ctx.retry > 1 and len(done) == 1 and done[0].startswith("↻"))
+    except Premium:
+        _journal(rid, "premium", "Needs Premium")
+    except Exception as e:
+        _journal(rid, "failed", str(e)[:300] or e.__class__.__name__)
+
+
+_watching = {"busy": False}
+
+
+def _watch_all() -> None:
+    """Read what the value-started rules watch and run those whose comparison
+    has just turned true. The first reading of a rule only sets where it
+    stands, so saving a rule whose comparison already holds does not run it."""
+    try:
+        with get_conn() as conn:
+            rows = [dict(r) for r in conn.execute(
+                "SELECT a.*, w.holds AS w_holds, w.failing AS w_failing FROM automations a "
+                "LEFT JOIN automation_watch w ON w.automation_id=a.id "
+                "WHERE a.enabled=1 AND a.event IS NULL AND a.schedule IS NULL ORDER BY a.id").fetchall()]
+        read = {}
+        for row in rows:
+            try:
+                spec = json.loads(row["rule"])
+            except ValueError:
+                continue
+            w = spec.get("watch")
+            if not w:
+                continue
+            key = (row["user_id"], row["app"], w["fn"])
+            value, error = None, None
+            try:
+                if not app_allowed(row["app"], row["user_id"]):
+                    raise RuleError(f"{row['app']} is not available to this profile")
+                if key not in read:
+                    try:
+                        if w["fn"] not in {r["id"] for r in (describe(row["app"]) or {}).get("reads", [])}:
+                            raise RuleError(f"{row['app']}.{w['fn']} is not available")
+                        read[key] = flatten(run_function(row["app"], w["fn"], row["user_id"], {}))
+                    except Exception as e:
+                        read[key] = e
+                if isinstance(read[key], Exception):
+                    raise read[key]
+                value = read[key].get(w["field"])
+                if value is None:
+                    raise RuleError(f"{w['fn']}: no value '{w['field']}'")
+                holds = OPS[w["op"]](_number(value), _number(w["value"]))
+            except Exception as e:
+                error = str(e)[:300] or e.__class__.__name__
+                holds = bool(row["w_holds"])
+            with get_conn() as conn:
+                conn.execute(
+                    "INSERT INTO automation_watch(automation_id,holds,failing,checked_at) VALUES(?,?,?,?) "
+                    "ON CONFLICT(automation_id) DO UPDATE SET holds=excluded.holds, failing=excluded.failing, "
+                    "checked_at=excluded.checked_at", (row["id"], 1 if holds else 0, 1 if error else 0, _now()))
+                conn.commit()
+            if error:
+                # Journalled once when reading starts to fail, not every minute.
+                if not row["w_failing"]:
+                    _journal(row["id"], "failed", error)
+                continue
+            if row["w_holds"] is not None and not row["w_holds"] and holds:
+                execute(row, "", {"value": value})
+    finally:
+        _watching["busy"] = False
+
+
+def _due_waits(stamp: str) -> list:
+    with get_conn() as conn:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT * FROM automation_waits WHERE due<=? ORDER BY due, id", (stamp,)).fetchall()]
+        taken = []
+        for r in rows:
+            # Taken by deleting it, so a wait is never done twice.
+            if conn.execute("DELETE FROM automation_waits WHERE id=?", (r["id"],)).rowcount:
+                taken.append(r)
+        conn.commit()
+    return taken
+
+
 _last_tick = {"minute": ""}
 
 
 def tick(now: datetime) -> None:
     """Called by the scheduler's one-minute tick: start the rules set for this
-    minute. One indexed lookup, nothing when no rule is set for it."""
-    stamp = now.strftime("%Y-%m-%d %H:%M")
+    minute and weekday, go on with runs whose wait is over, and check the
+    values that start rules."""
+    stamp = _stamp(now)
     if _last_tick["minute"] == stamp:
         return
     _last_tick["minute"] = stamp
     with get_conn() as conn:
         rows = conn.execute("SELECT * FROM automations WHERE enabled=1 AND schedule=? ORDER BY id",
                             (now.strftime("%H:%M"),)).fetchall()
+        watched = conn.execute("SELECT 1 FROM automations WHERE enabled=1 AND event IS NULL "
+                               "AND schedule IS NULL LIMIT 1").fetchone()
     for row in rows:
+        try:
+            days = json.loads(row["rule"]).get("days")
+        except ValueError:
+            days = None
+        if days and now.weekday() not in days:
+            continue
         _submit(execute, dict(row), "")
+    for wait in _due_waits(stamp):
+        if not _submit(_resume, wait):
+            with get_conn() as conn:   # the queue is full: try again next minute
+                conn.execute("INSERT INTO automation_waits(automation_id,due,step,ctx) VALUES(?,?,?,?)",
+                             (wait["automation_id"], wait["due"], wait["step"], wait["ctx"]))
+                conn.commit()
+    if watched and not _watching["busy"]:
+        _watching["busy"] = True
+        if not _submit(_watch_all):
+            _watching["busy"] = False
 
 
 # ── Saving a rule ─────────────────────────────────────────────────
@@ -864,6 +1116,14 @@ def _clean_action(a, cat: dict, app_id: str) -> tuple:
     if not isinstance(a, dict):
         _fail()
     kind = a.get("type")
+    if kind == "wait":
+        try:
+            minutes = int(float(a.get("minutes")))
+        except (TypeError, ValueError):
+            _fail("auto_error_wait")
+        if not 1 <= minutes <= MAX_WAIT_MINUTES:
+            _fail("auto_error_wait")
+        return {"type": "wait", "minutes": minutes}, False
     if kind == "notify":
         return {"type": "notify", "title": str(a.get("title") or "")[:120],
                 "body": str(a.get("body") or "")[:MAX_TEXT]}, False
@@ -897,9 +1157,36 @@ def _clean_action(a, cat: dict, app_id: str) -> tuple:
     return {"type": "call", "app": app, "fn": spec["id"], "params": params}, app != app_id
 
 
-def _clean_rule(body: RuleBody) -> tuple:
+def _clean_days(raw) -> Optional[list]:
+    """Weekdays a time rule runs on, Monday 0 to Sunday 6; None for every day."""
+    if raw in (None, ""):
+        return None
+    if not isinstance(raw, list) or not raw or len(raw) > 7:
+        _fail("auto_error_days")
+    days = set()
+    for d in raw:
+        if isinstance(d, bool) or not isinstance(d, int) or not 0 <= d <= 6:
+            _fail("auto_error_days")
+        days.add(d)
+    return None if len(days) == 7 else sorted(days)
+
+
+def _clean_watch(raw, decl: dict) -> dict:
+    """A value of the trigger's own app whose comparison starts the rule."""
+    if not isinstance(raw, dict) or raw.get("op") not in OPS or not raw.get("field"):
+        _fail("auto_error_condition")
+    if raw.get("fn") not in {r["id"] for r in decl["reads"]}:
+        _fail()
+    try:
+        value = float(raw.get("value"))
+    except (TypeError, ValueError):
+        _fail("auto_error_number")
+    return {"fn": raw["fn"], "field": str(raw["field"])[:120], "op": raw["op"], "value": value}
+
+
+def _clean_rule(body: RuleBody, uid: Optional[str] = None) -> tuple:
     """(columns, rule json, goes beyond one app)"""
-    cat = catalog()
+    cat = catalog(uid)
     name = body.name.strip()
     if not name or len(name) > MAX_NAME:
         _fail("auto_error_name")
@@ -909,6 +1196,7 @@ def _clean_rule(body: RuleBody) -> tuple:
     if decl is None:
         _fail()
     event, schedule = trig.get("event") or None, trig.get("time") or None
+    days, watch = None, None
     if event:
         if event not in {e["id"] for e in decl["events"]}:
             _fail()
@@ -916,13 +1204,16 @@ def _clean_rule(body: RuleBody) -> tuple:
     elif schedule:
         if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(schedule)):
             _fail("auto_error_time")
+        days = _clean_days(trig.get("days"))
+    elif trig.get("watch"):
+        watch = _clean_watch(trig["watch"], decl)
     else:
         _fail()
     if body.limit not in LIMITS or body.match not in MATCHES:
         _fail()
     if len(body.conditions) > MAX_CONDITIONS or len(body.actions) > MAX_ACTIONS:
         _fail()
-    if not body.actions:
+    if not any(isinstance(a, dict) and a.get("type") != "wait" for a in body.actions):
         _fail("auto_error_no_action")
     cross = False
     conditions, actions = [], []
@@ -936,6 +1227,10 @@ def _clean_rule(body: RuleBody) -> tuple:
         cross = cross or x
         actions.append(clean)
     spec = {"conditions": conditions, "match": body.match, "actions": actions, "limit": body.limit}
+    if days:
+        spec["days"] = days
+    if watch:
+        spec["watch"] = watch
     if len(json.dumps(spec)) > MAX_RULE_BYTES:
         _fail()
     return {"name": name, "enabled": 1 if body.enabled else 0, "app": app_id,
@@ -953,7 +1248,8 @@ def _row_out(row) -> dict:
     spec = json.loads(row["rule"])
     return {
         "id": row["id"], "name": row["name"], "enabled": bool(row["enabled"]),
-        "trigger": {"app": row["app"], "event": row["event"], "time": row["schedule"]},
+        "trigger": {"app": row["app"], "event": row["event"], "time": row["schedule"],
+                    "days": spec.get("days"), "watch": spec.get("watch")},
         "conditions": spec.get("conditions") or [], "actions": spec.get("actions") or [],
         "limit": spec.get("limit") or "none",
         "match": spec.get("match") or "all",
@@ -991,6 +1287,11 @@ async def _thread(fn, *args):
         raise HTTPException(400, str(e))
 
 
+def _allowed_or_404(uid: str, *apps: str) -> None:
+    if not all(app_allowed(a, uid) for a in apps):
+        raise HTTPException(404, "auto_error_gone")
+
+
 def _premium_for(trigger: str, app: str):
     """None for the trigger's own app; the Premium module for another one, or
     404 — without it other apps simply do not exist here."""
@@ -1009,12 +1310,13 @@ def _premium_for(trigger: str, app: str):
 async def meta(session=Depends(get_current_session_optional),
                x_pub_token: str = Header(default=None),
                x_mvm_surface: str = Header(default=None)):
-    _who(session, x_pub_token, x_mvm_surface)
+    uid = _who(session, x_pub_token, x_mvm_surface)
     cross = bool(premium())
     return JSONResponse({
         "cross": cross,
-        "apps": list((await _thread(catalog)).values()),
-        "limits": {"rules": MAX_RULES, "conditions": MAX_CONDITIONS, "actions": MAX_ACTIONS, "name": MAX_NAME},
+        "apps": list((await _thread(catalog, uid)).values()),
+        "limits": {"rules": MAX_RULES, "conditions": MAX_CONDITIONS, "actions": MAX_ACTIONS, "name": MAX_NAME,
+                   "wait_minutes": MAX_WAIT_MINUTES},
     })
 
 
@@ -1030,7 +1332,7 @@ async def list_rules(session=Depends(get_current_session_optional),
 
 
 def _save(uid: str, body: RuleBody, rule_id: Optional[int]) -> dict:
-    cols, spec, cross = _clean_rule(body)
+    cols, spec, cross = _clean_rule(body, uid)
     if cross and not premium():
         raise HTTPException(402, "premium_required")
     now = _now()
@@ -1050,7 +1352,10 @@ def _save(uid: str, body: RuleBody, rule_id: Optional[int]) -> dict:
                 "UPDATE automations SET name=?,enabled=?,app=?,event=?,schedule=?,rule=?,updated_at=? WHERE id=?",
                 (cols["name"], cols["enabled"], cols["app"], cols["event"], cols["schedule"],
                  json.dumps(spec), now, rule_id))
-            conn.execute("DELETE FROM automation_once WHERE automation_id=?", (rule_id,))
+            # A changed rule starts afresh: no claim of today, no half-done run
+            # whose steps may no longer exist, no remembered value.
+            for table in ("automation_once", "automation_waits", "automation_watch"):
+                conn.execute(f"DELETE FROM {table} WHERE automation_id=?", (rule_id,))
         conn.commit()
         row = conn.execute("SELECT * FROM automations WHERE id=?", (rule_id,)).fetchone()
     invalidate()
@@ -1104,6 +1409,7 @@ async def delete_rule(rule_id: int, session=Depends(get_current_session_optional
     with get_conn() as conn:
         _owned(conn, rule_id, uid)
         for table, col in (("automation_runs", "automation_id"), ("automation_once", "automation_id"),
+                           ("automation_waits", "automation_id"), ("automation_watch", "automation_id"),
                            ("automations", "id")):
             conn.execute(f"DELETE FROM {table} WHERE {col}=?", (rule_id,))
         conn.commit()
@@ -1144,6 +1450,7 @@ async def fields(trigger: str, app: str, fn: str, session=Depends(get_current_se
                  x_mvm_surface: str = Header(default=None)):
     """The numbers a read function returns right now, to compare in a rule."""
     uid = _who(session, x_pub_token, x_mvm_surface)
+    _allowed_or_404(uid, trigger, app)
     prem = _premium_for(trigger, app)
     if prem:
         return JSONResponse({"fields": await _thread(prem.fields, sys.modules[__name__], app, fn, uid)})
@@ -1158,6 +1465,7 @@ async def options(trigger: str, app: str, fn: str, param: str,
                   x_mvm_surface: str = Header(default=None)):
     """The choices for an action's parameter, from the app's own list."""
     uid = _who(session, x_pub_token, x_mvm_surface)
+    _allowed_or_404(uid, trigger, app)
     prem = _premium_for(trigger, app)
     if prem:
         return JSONResponse({"options": await _thread(prem.options, sys.modules[__name__], app, fn, param, uid)})
@@ -1172,6 +1480,7 @@ async def event_choices(app: str, event: str, param: str, session=Depends(get_cu
     """The choices for a value an event carries — always the trigger's own
     app, so it needs nothing beyond it."""
     uid = _who(session, x_pub_token, x_mvm_surface)
+    _allowed_or_404(uid, app)
     return JSONResponse({"options": await _thread(event_options, app, event, param, uid)})
 
 

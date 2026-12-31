@@ -289,6 +289,24 @@ def init_db():
                 claim TEXT NOT NULL,
                 PRIMARY KEY (automation_id, claim)
             );
+            -- The rest of a run that reached a "wait" step: the step to go on
+            -- from and when (local time, to the minute), with what the run knew.
+            CREATE TABLE IF NOT EXISTS automation_waits (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                automation_id INTEGER NOT NULL,
+                due TEXT NOT NULL,
+                step INTEGER NOT NULL,
+                ctx TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_automation_waits_due ON automation_waits(due);
+            -- Rules started by a value: whether the comparison held at the last
+            -- check, so the rule runs only when it turns true.
+            CREATE TABLE IF NOT EXISTS automation_watch (
+                automation_id INTEGER PRIMARY KEY,
+                holds INTEGER NOT NULL,
+                failing INTEGER NOT NULL DEFAULT 0,
+                checked_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS automation_settings (
                 user_id TEXT PRIMARY KEY,
                 cross INTEGER NOT NULL DEFAULT 0
